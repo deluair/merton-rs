@@ -121,6 +121,7 @@ struct KmvInnerScratch {
     hi: Vec<f64>,
     scale_tol: Vec<f64>,
     asset_path: Vec<f64>,
+    ln_asset_path: Vec<f64>,
     log_returns: Vec<f64>,
     eq_log_returns: Vec<f64>,
 }
@@ -135,6 +136,7 @@ impl KmvInnerScratch {
             hi: Vec::new(),
             scale_tol: Vec::new(),
             asset_path: Vec::new(),
+            ln_asset_path: Vec::new(),
             log_returns: Vec::new(),
             eq_log_returns: Vec::new(),
         }
@@ -149,6 +151,7 @@ impl KmvInnerScratch {
             hi: Vec::with_capacity(cap),
             scale_tol: Vec::with_capacity(cap),
             asset_path: Vec::with_capacity(cap),
+            ln_asset_path: Vec::with_capacity(cap),
             log_returns: Vec::with_capacity(cap),
             eq_log_returns: Vec::with_capacity(cap),
         }
@@ -166,6 +169,7 @@ impl KmvInnerScratch {
 
     fn prepare_window_len(&mut self, m: usize) {
         self.asset_path.resize(m, 0.0);
+        self.ln_asset_path.resize(m, 0.0);
         self.log_returns.resize(m.saturating_sub(1), 0.0);
     }
 }
@@ -595,10 +599,11 @@ fn solve_kmv_precomp_slice(
                 ws.scale_tol[idx],
             )?;
             ws.asset_path[j] = v_sol;
+            ws.ln_asset_path[j] = v_sol.ln();
         }
 
         for j in 0..n_returns {
-            ws.log_returns[j] = (ws.asset_path[j + 1] / ws.asset_path[j]).ln();
+            ws.log_returns[j] = ws.ln_asset_path[j + 1] - ws.ln_asset_path[j];
         }
         let (_, asset_var) = mean_variance_4x(&ws.log_returns[..n_returns], config.variance_kind)?;
         if asset_var <= 0.0 || !asset_var.is_finite() {

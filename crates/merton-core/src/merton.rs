@@ -10,8 +10,8 @@ use std::thread;
 use crate::error::{require_finite, require_non_negative, require_positive, MertonError, Result};
 use crate::linalg::solve_2x2;
 use crate::math::{
-    brent_root, erfcx_fast, log_norm_cdf_fast, norm_cdf_fast, norm_pdf, norm_sf_fast,
-    resolve_thread_count, RootConfig, INV_SQRT_2,
+    brent_root, erfcx_fast, log_norm_cdf_fast, norm_cdf_fast, norm_cdf_sf_ext_fast, norm_pdf,
+    norm_sf_fast, resolve_thread_count, RootConfig, INV_SQRT_2, INV_SQRT_2PI,
 };
 
 /// Forward valuation inputs for the Merton (1974) zero-coupon corporate debt model.
@@ -266,30 +266,30 @@ pub(crate) fn price_merton_stress_fast(
     let disc_d = (-delta_yield * t).exp();
     let disc_r = (-r * t).exp();
     let ln_v_f = (v / f).ln();
+    let r_minus_d = r - delta_yield;
+    let d1 = (ln_v_f + (r_minus_d + half_s2) * t) / s_sqrt_t;
+    let d2 = d1 - s_sqrt_t;
+    let (phi_d1, sf_d1, exp_d1, ex_d1_abs) = norm_cdf_sf_ext_fast(d1);
+    let (phi_d2, _, exp_d2, ex_d2_abs) = norm_cdf_sf_ext_fast(d2);
 
-    let (equity_value, d1, d2, _, phi_d2) = bs_equity_precomp_ln(
-        v,
-        f,
-        t,
-        ln_v_f,
-        r - delta_yield,
-        s_sqrt_t,
-        half_s2,
-        disc_d,
-        disc_r,
-    );
-    let sf_d1 = norm_sf_fast(d1);
-    let debt_value = f * disc_r * phi_d2 + v * disc_d * sf_d1;
-    let ln_d_lev = -ln_v_f - (r - delta_yield) * t;
-
-    let credit_spread = if d2 > 2.0 {
-        let exp_arg = -0.5 * d2 * d2;
-        if exp_arg < -745.0 {
+    let equity_value = if d1 < -3.0 {
+        if exp_d1 == 0.0 {
             0.0
         } else {
-            let ex1 = erfcx_fast(d1 * INV_SQRT_2);
-            let ex2 = erfcx_fast(d2 * INV_SQRT_2);
-            let diff = 0.5 * exp_arg.exp() * (ex1 - ex2);
+            (0.5 * v * disc_d * exp_d1 * (ex_d1_abs - ex_d2_abs)).max(0.0)
+        }
+    } else {
+        (v * disc_d * phi_d1 - f * disc_r * phi_d2).max(0.0)
+    };
+    let debt_value = f * disc_r * phi_d2 + v * disc_d * sf_d1;
+    let ln_d_lev = -ln_v_f - r_minus_d * t;
+
+    let credit_spread = if d2 > 2.0 {
+        if exp_d2 == 0.0 {
+            0.0
+        } else {
+            // d2 > 2.0 and d1 > d2 > 0, so ex_d*_abs == erfcx(d* / sqrt(2)).
+            let diff = 0.5 * exp_d2 * (ex_d1_abs - ex_d2_abs);
             (-diff.ln_1p() / t).max(0.0)
         }
     } else {
@@ -297,9 +297,7 @@ pub(crate) fn price_merton_stress_fast(
     };
 
     let lgd_q = if d2 > 1.0 {
-        let ex1 = erfcx_fast(d1 * INV_SQRT_2);
-        let ex2 = erfcx_fast(d2 * INV_SQRT_2);
-        (1.0 - ex1 / ex2).clamp(0.0, 1.0)
+        (1.0 - ex_d1_abs / ex_d2_abs).clamp(0.0, 1.0)
     } else {
         let log_ratio = -ln_d_lev + log_norm_cdf_fast(-d1) - log_norm_cdf_fast(-d2);
         (1.0 - log_ratio.exp()).clamp(0.0, 1.0)
@@ -345,25 +343,33 @@ pub fn price_merton(params: &MertonParams) -> Result<MertonValuation> {
     let half_s2 = 0.5 * sigma * sigma;
     let disc_d = (-delta_yield * t).exp();
     let disc_r = (-r * t).exp();
-
-    let (equity_value, d1, d2, phi_d1, phi_d2) =
-        bs_equity_precomp(v, f, t, r - delta_yield, s_sqrt_t, half_s2, disc_d, disc_r);
-    let sf_d1 = norm_sf_fast(d1);
-    let pdf_d1 = norm_pdf(d1);
+    let ln_v_f = (v / f).ln();
+    let r_minus_d = r - delta_yield;
+    let d1 = (ln_v_f + (r_minus_d + half_s2) * t) / s_sqrt_t;
+    let d2 = d1 - s_sqrt_t;
+    let (phi_d1, sf_d1, exp_d1, ex_d1_abs) = norm_cdf_sf_ext_fast(d1);
+    let (phi_d2, sf_d2, exp_d2, ex_d2_abs) = norm_cdf_sf_ext_fast(d2);
+    let equity_value = if d1 < -3.0 {
+        if exp_d1 == 0.0 {
+            0.0
+        } else {
+            (0.5 * v * disc_d * exp_d1 * (ex_d1_abs - ex_d2_abs)).max(0.0)
+        }
+    } else {
+        (v * disc_d * phi_d1 - f * disc_r * phi_d2).max(0.0)
+    };
+    let pdf_d1 = INV_SQRT_2PI * exp_d1;
 
     let debt_value = f * disc_r * phi_d2 + v * disc_d * sf_d1;
     let quasi_leverage = (f * disc_r) / (v * disc_d);
-    let ln_d_lev = (f / v).ln() - (r - delta_yield) * t;
+    let ln_d_lev = -ln_v_f - r_minus_d * t;
 
-    // Cancellation-free credit spread evaluation (MATH_SPEC Section 2.1).
+    // Cancellation-free credit spread evaluation reusing erfcx(|d|/sqrt(2)) from Cody pass.
     let (debt_yield, credit_spread) = if d2 > 2.0 {
-        let exp_arg = -0.5 * d2 * d2;
-        if exp_arg < -745.0 {
+        if exp_d2 == 0.0 {
             (r, 0.0)
         } else {
-            let ex1 = erfcx_fast(d1 * INV_SQRT_2);
-            let ex2 = erfcx_fast(d2 * INV_SQRT_2);
-            let diff = 0.5 * exp_arg.exp() * (ex1 - ex2);
+            let diff = 0.5 * exp_d2 * (ex_d1_abs - ex_d2_abs);
             let s = (-diff.ln_1p() / t).max(0.0);
             (r + s, s)
         }
@@ -374,21 +380,21 @@ pub fn price_merton(params: &MertonParams) -> Result<MertonValuation> {
 
     // Risk-neutral LGD_Q = 1 - (1 / d_lev) * Phi(-d1) / Phi(-d2), exact in extreme tails.
     let lgd_q = if d2 > 1.0 {
-        let ex1 = erfcx_fast(d1 * INV_SQRT_2);
-        let ex2 = erfcx_fast(d2 * INV_SQRT_2);
-        (1.0 - ex1 / ex2).clamp(0.0, 1.0)
+        (1.0 - ex_d1_abs / ex_d2_abs).clamp(0.0, 1.0)
     } else {
         let log_ratio = -ln_d_lev + log_norm_cdf_fast(-d1) - log_norm_cdf_fast(-d2);
         (1.0 - log_ratio.exp()).clamp(0.0, 1.0)
     };
 
     let dd_q = d2;
-    let pd_q = norm_sf_fast(d2);
-    let dd_p = match params.asset_drift {
-        Some(mu) => ((v / f).ln() + (mu - delta_yield - half_s2) * t) / s_sqrt_t,
-        None => dd_q,
+    let pd_q = sf_d2;
+    let (dd_p, edf_p) = match params.asset_drift {
+        Some(mu) => {
+            let d = (ln_v_f + (mu - delta_yield - half_s2) * t) / s_sqrt_t;
+            (d, norm_sf_fast(d))
+        }
+        None => (dd_q, pd_q),
     };
-    let edf_p = norm_sf_fast(dd_p);
 
     let delta = disc_d * phi_d1;
     let gamma = disc_d * pdf_d1 / (v * s_sqrt_t);
@@ -454,6 +460,23 @@ pub fn merton_jacobian(params: &MertonParams) -> Result<[[f64; 2]; 2]> {
     Ok([[j11, j12], [j21, j22]])
 }
 
+/// Cached Black–Scholes state produced by a single fused residual evaluation.
+#[derive(Clone, Copy)]
+struct BsEvalState {
+    res: [f64; 2],
+    e_model: f64,
+    d1: f64,
+    d2: f64,
+    phi_d1: f64,
+    sf_d1: f64,
+    phi_d2: f64,
+    sf_d2: f64,
+    exp_d1: f64,
+    exp_d2: f64,
+    ex_d1_abs: f64,
+    ex_d2_abs: f64,
+}
+
 /// Precomputed invariant constants across Newton–Raphson iterations of a single 2×2 solve.
 #[derive(Clone, Copy)]
 struct MertonInversePrecomp {
@@ -464,11 +487,16 @@ struct MertonInversePrecomp {
     delta: f64,
     r_minus_delta: f64,
     sqrt_t: f64,
+    inv_sqrt_t: f64,
     disc_d: f64,
+    inv_disc_d: f64,
     disc_r: f64,
+    pv_f: f64,
     e_obs: f64,
+    inv_e_obs: f64,
     se_obs: f64,
     se_e_obs: f64,
+    inv_se_e_obs: f64,
 }
 
 impl MertonInversePrecomp {
@@ -477,163 +505,191 @@ impl MertonInversePrecomp {
         let t = input.maturity;
         let r = input.risk_free_rate;
         let delta = input.payout_yield;
+        let sqrt_t = if t == 1.0 { 1.0 } else { t.sqrt() };
+        let disc_d = (-delta * t).exp();
+        let disc_r = (-r * t).exp();
+        let f = input.debt_face;
+        let e_obs = input.equity_value;
+        let se_obs = input.equity_vol;
+        let se_e_obs = se_obs * e_obs;
         Self {
-            f: input.debt_face,
-            ln_f: input.debt_face.ln(),
+            f,
+            ln_f: f.ln(),
             t,
             r,
             delta,
             r_minus_delta: r - delta,
-            sqrt_t: t.sqrt(),
-            disc_d: (-delta * t).exp(),
-            disc_r: (-r * t).exp(),
-            e_obs: input.equity_value,
-            se_obs: input.equity_vol,
-            se_e_obs: input.equity_vol * input.equity_value,
+            sqrt_t,
+            inv_sqrt_t: 1.0 / sqrt_t,
+            disc_d,
+            inv_disc_d: 1.0 / disc_d,
+            disc_r,
+            pv_f: f * disc_r,
+            e_obs,
+            inv_e_obs: 1.0 / e_obs,
+            se_obs,
+            se_e_obs,
+            inv_se_e_obs: 1.0 / se_e_obs,
         }
     }
 
-    /// Evaluates scaled residuals and Black–Scholes state `(res, d1, d2, phi_d1)` without computing the Jacobian.
+    /// Evaluates scaled residuals and full reusable BS state in a single fused Cody pass per `d_i`.
     #[inline]
-    fn eval_residuals_ln(&self, v: f64, ln_v: f64, sigma: f64) -> ([f64; 2], f64, f64, f64) {
+    fn eval_state_ln(&self, v: f64, ln_v: f64, sigma: f64) -> BsEvalState {
         let s_sqrt_t = sigma * self.sqrt_t;
         let half_s2 = 0.5 * sigma * sigma;
-        let (e_model, d1, d2, phi_d1, _) = bs_equity_precomp_ln(
-            v,
-            self.f,
-            self.t,
-            ln_v - self.ln_f,
-            self.r_minus_delta,
-            s_sqrt_t,
-            half_s2,
-            self.disc_d,
-            self.disc_r,
-        );
-        let f1 = (e_model - self.e_obs) / self.e_obs;
-        let f2 = (v * self.disc_d * phi_d1 * sigma - self.se_e_obs) / self.se_e_obs;
-        ([f1, f2], d1, d2, phi_d1)
+        let d1 = (ln_v - self.ln_f + (self.r_minus_delta + half_s2) * self.t) / s_sqrt_t;
+        let d2 = d1 - s_sqrt_t;
+        let (phi_d1, sf_d1, exp_d1, ex_d1_abs) = norm_cdf_sf_ext_fast(d1);
+        let (phi_d2, sf_d2, exp_d2, ex_d2_abs) = norm_cdf_sf_ext_fast(d2);
+
+        let pv_v = v * self.disc_d;
+        let e_model = if d1 < -3.0 {
+            if exp_d1 == 0.0 {
+                0.0
+            } else {
+                (0.5 * pv_v * exp_d1 * (ex_d1_abs - ex_d2_abs)).max(0.0)
+            }
+        } else {
+            (pv_v * phi_d1 - self.pv_f * phi_d2).max(0.0)
+        };
+
+        let f1 = (e_model - self.e_obs) * self.inv_e_obs;
+        let f2 = (pv_v * phi_d1 * sigma - self.se_e_obs) * self.inv_se_e_obs;
+        BsEvalState {
+            res: [f1, f2],
+            e_model,
+            d1,
+            d2,
+            phi_d1,
+            sf_d1,
+            phi_d2,
+            sf_d2,
+            exp_d1,
+            exp_d2,
+            ex_d1_abs,
+            ex_d2_abs,
+        }
     }
 
-    /// Builds the scaled log-coordinate 2×2 Jacobian and unscaled determinant from cached BS state.
+    /// Builds the scaled log-coordinate 2×2 Jacobian reusing `exp(-0.5 * d1^2)` from [`BsEvalState`].
     #[inline]
-    fn jacobian_from_state(
-        &self,
-        v: f64,
-        sigma: f64,
-        d1: f64,
-        d2: f64,
-        phi_d1: f64,
-    ) -> ([[f64; 2]; 2], f64) {
-        let pdf_d1 = norm_pdf(d1);
-        let j11 = self.disc_d * phi_d1;
+    fn jacobian_scaled_from_state(&self, v: f64, sigma: f64, st: &BsEvalState) -> [[f64; 2]; 2] {
+        let pdf_d1 = INV_SQRT_2PI * st.exp_d1;
+        let pv_v = v * self.disc_d;
+        let p1 = pv_v * st.phi_d1;
+        let q1 = pv_v * pdf_d1;
+        let jt11 = p1 * self.inv_e_obs;
+        let jt12 = q1 * (sigma * self.sqrt_t) * self.inv_e_obs;
+        let jt21 = (p1 * sigma + q1 * self.inv_sqrt_t) * self.inv_se_e_obs;
+        let jt22 = (p1 - st.d2 * q1) * sigma * self.inv_se_e_obs;
+        [[jt11, jt12], [jt21, jt22]]
+    }
+
+    /// Computes exact unscaled 2×2 Jacobian determinant from cached [`BsEvalState`].
+    #[inline]
+    fn unscaled_det_from_state(&self, v: f64, sigma: f64, st: &BsEvalState) -> f64 {
+        let pdf_d1 = INV_SQRT_2PI * st.exp_d1;
+        let j11 = self.disc_d * st.phi_d1;
         let j12 = v * self.disc_d * pdf_d1 * self.sqrt_t;
-        let j21 = self.disc_d * (sigma * phi_d1 + pdf_d1 / self.sqrt_t);
-        let j22 = v * self.disc_d * (phi_d1 - d2 * pdf_d1);
-        let unscaled_det = j11 * j22 - j12 * j21;
-
-        let jt11 = (j11 * v) / self.e_obs;
-        let jt12 = (j12 * sigma) / self.e_obs;
-        let jt21 = (j21 * v) / self.se_e_obs;
-        let jt22 = (j22 * sigma) / self.se_e_obs;
-        ([[jt11, jt12], [jt21, jt22]], unscaled_det)
-    }
-
-    /// Evaluates scaled residuals and scaled log-coordinate Jacobian at `(v, sigma)` with precomputed `ln_v`.
-    #[inline]
-    fn eval_scaled_system_ln(
-        &self,
-        v: f64,
-        ln_v: f64,
-        sigma: f64,
-    ) -> ([f64; 2], [[f64; 2]; 2], f64) {
-        let (res, d1, d2, phi_d1) = self.eval_residuals_ln(v, ln_v, sigma);
-        let (jt, unscaled_det) = self.jacobian_from_state(v, sigma, d1, d2, phi_d1);
-        (res, jt, unscaled_det)
+        let j21 = self.disc_d * (sigma * st.phi_d1 + pdf_d1 * self.inv_sqrt_t);
+        let j22 = v * self.disc_d * (st.phi_d1 - st.d2 * pdf_d1);
+        j11 * j22 - j12 * j21
     }
 
     /// Evaluates scaled residuals and scaled log-coordinate Jacobian at `(v, sigma)`.
     #[inline]
     fn eval_scaled_system(&self, v: f64, sigma: f64) -> ([f64; 2], [[f64; 2]; 2], f64) {
-        self.eval_scaled_system_ln(v, v.ln(), sigma)
+        let st = self.eval_state_ln(v, v.ln(), sigma);
+        let jt = self.jacobian_scaled_from_state(v, sigma, &st);
+        let det = self.unscaled_det_from_state(v, sigma, &st);
+        (st.res, jt, det)
     }
-    /// Evaluates full [`MertonValuation`] reusing already-precomputed discount factors and `sqrt_t`.
+
+    /// Computes lean `(dd_q, pd_q, dd_p, edf_p, credit_spread, lgd_q)` directly from cached [`BsEvalState`].
     #[inline]
-    fn valuation_at(&self, v: f64, sigma: f64, asset_drift: Option<f64>) -> MertonValuation {
+    fn summary_from_state(
+        &self,
+        v: f64,
+        ln_v: f64,
+        sigma: f64,
+        st: &BsEvalState,
+        asset_drift: Option<f64>,
+    ) -> (f64, f64, f64, f64, f64, f64) {
         let s_sqrt_t = sigma * self.sqrt_t;
         let half_s2 = 0.5 * sigma * sigma;
-        let ln_v_f = (v / self.f).ln();
-        let (equity_value, d1, d2, phi_d1, phi_d2) = bs_equity_precomp_ln(
-            v,
-            self.f,
-            self.t,
-            ln_v_f,
-            self.r_minus_delta,
-            s_sqrt_t,
-            half_s2,
-            self.disc_d,
-            self.disc_r,
-        );
-        let sf_d1 = norm_sf_fast(d1);
-        let pdf_d1 = norm_pdf(d1);
-
-        let debt_value = self.f * self.disc_r * phi_d2 + v * self.disc_d * sf_d1;
-        let quasi_leverage = (self.f * self.disc_r) / (v * self.disc_d);
+        let ln_v_f = ln_v - self.ln_f;
+        let debt_value = self.pv_f * st.phi_d2 + v * self.disc_d * st.sf_d1;
         let ln_d_lev = -ln_v_f - self.r_minus_delta * self.t;
 
-        let (debt_yield, credit_spread) = if d2 > 2.0 {
-            let exp_arg = -0.5 * d2 * d2;
-            if exp_arg < -745.0 {
-                (self.r, 0.0)
+        let credit_spread = if st.d2 > 2.0 {
+            if st.exp_d2 == 0.0 {
+                0.0
             } else {
-                let ex1 = erfcx_fast(d1 * INV_SQRT_2);
-                let ex2 = erfcx_fast(d2 * INV_SQRT_2);
-                let diff = 0.5 * exp_arg.exp() * (ex1 - ex2);
-                let s = (-diff.ln_1p() / self.t).max(0.0);
-                (self.r + s, s)
+                let diff = 0.5 * st.exp_d2 * (st.ex_d1_abs - st.ex_d2_abs);
+                (-diff.ln_1p() / self.t).max(0.0)
             }
         } else {
-            let y = -(debt_value / self.f).ln() / self.t;
-            (y, y - self.r)
+            -(debt_value / self.f).ln() / self.t - self.r
         };
 
-        let lgd_q = if d2 > 1.0 {
-            let ex1 = erfcx_fast(d1 * INV_SQRT_2);
-            let ex2 = erfcx_fast(d2 * INV_SQRT_2);
-            (1.0 - ex1 / ex2).clamp(0.0, 1.0)
+        let lgd_q = if st.d2 > 1.0 {
+            (1.0 - st.ex_d1_abs / st.ex_d2_abs).clamp(0.0, 1.0)
         } else {
-            let log_ratio = -ln_d_lev + log_norm_cdf_fast(-d1) - log_norm_cdf_fast(-d2);
+            let log_ratio = -ln_d_lev + log_norm_cdf_fast(-st.d1) - log_norm_cdf_fast(-st.d2);
             (1.0 - log_ratio.exp()).clamp(0.0, 1.0)
         };
 
-        let dd_q = d2;
-        let pd_q = norm_sf_fast(d2);
-        let delta_yield = self.delta;
-        let dd_p = match asset_drift {
-            Some(mu) => (ln_v_f + (mu - delta_yield - half_s2) * self.t) / s_sqrt_t,
-            None => dd_q,
+        let dd_q = st.d2;
+        let pd_q = st.sf_d2;
+        let (dd_p, edf_p) = match asset_drift {
+            Some(mu) => {
+                let d = (ln_v_f + (mu - self.delta - half_s2) * self.t) / s_sqrt_t;
+                (d, norm_sf_fast(d))
+            }
+            None => (dd_q, pd_q),
         };
-        let edf_p = norm_sf_fast(dd_p);
+        (dd_q, pd_q, dd_p, edf_p, credit_spread, lgd_q)
+    }
 
-        let delta = self.disc_d * phi_d1;
+    /// Builds full [`MertonValuation`] directly from cached [`BsEvalState`] (zero redundant CDF/PDF/erfcx calls).
+    #[inline]
+    fn valuation_from_state(
+        &self,
+        v: f64,
+        ln_v: f64,
+        sigma: f64,
+        st: &BsEvalState,
+        asset_drift: Option<f64>,
+    ) -> MertonValuation {
+        let s_sqrt_t = sigma * self.sqrt_t;
+        let pdf_d1 = INV_SQRT_2PI * st.exp_d1;
+        let pv_v = v * self.disc_d;
+        let debt_value = self.pv_f * st.phi_d2 + pv_v * st.sf_d1;
+        let quasi_leverage = self.pv_f / pv_v;
+        let (dd_q, pd_q, dd_p, edf_p, credit_spread, lgd_q) =
+            self.summary_from_state(v, ln_v, sigma, st, asset_drift);
+        let debt_yield = self.r + credit_spread;
+
+        let delta = self.disc_d * st.phi_d1;
         let gamma = self.disc_d * pdf_d1 / (v * s_sqrt_t);
-        let vega = v * self.disc_d * pdf_d1 * self.sqrt_t;
-        let rho = self.f * self.t * self.disc_r * phi_d2;
-        let theta = -(v * self.disc_d * pdf_d1 * sigma) / (2.0 * self.sqrt_t)
-            - self.r * self.f * self.disc_r * phi_d2
-            + delta_yield * v * self.disc_d * phi_d1;
+        let vega = pv_v * pdf_d1 * self.sqrt_t;
+        let rho = self.pv_f * self.t * st.phi_d2;
+        let theta = -(pv_v * pdf_d1 * sigma) / (2.0 * self.sqrt_t) - self.r * self.pv_f * st.phi_d2
+            + self.delta * pv_v * st.phi_d1;
 
-        let equity_vol = if equity_value > 0.0 {
-            (v * delta / equity_value) * sigma
+        let equity_vol = if st.e_model > 0.0 {
+            (v * delta / st.e_model) * sigma
         } else {
             0.0
         };
 
         MertonValuation {
-            equity_value,
+            equity_value: st.e_model,
             debt_value,
             equity_vol,
-            d1,
-            d2,
+            d1: st.d1,
+            d2: st.d2,
             dd_q,
             pd_q,
             dd_p,
@@ -752,32 +808,33 @@ fn solve_merton_1d_fallback(
     Ok((v, sigma_a, total_iters))
 }
 
-/// Solves for latent `(V, sigma_A)` from observed `(E, sigma_E)` using exact 2×2 Newton–Raphson
-/// with log-coordinate Armijo backtracking and guaranteed 1D analytic bracket fallback.
-pub fn solve_merton_2x2(
+/// Internal result struct from the core 2×2 Newton–Raphson solver.
+struct MertonCoreSolution {
+    pre: MertonInversePrecomp,
+    asset_value: f64,
+    ln_v: f64,
+    asset_vol: f64,
+    final_st: BsEvalState,
+    residual_norm: f64,
+    iterations: usize,
+    method: MertonSolverMethod,
+}
+
+/// Internal core 2×2 Newton–Raphson solver returning converged state without redundant recomputation.
+fn solve_merton_2x2_core(
     input: &MertonInverseInput,
     config: &MertonSolverConfig,
-) -> Result<MertonInverseSolution> {
-    input.validate()?;
-    require_positive("residual_tol", config.residual_tol)?;
-    require_positive("step_tol", config.step_tol)?;
-    if config.max_iter == 0 {
-        return Err(MertonError::InvalidInput {
-            name: "max_iter",
-            reason: "must be >= 1".to_string(),
-        });
-    }
-
+) -> Result<MertonCoreSolution> {
     let pre = MertonInversePrecomp::from_input(input);
-    let e_undisc = input.equity_value / pre.disc_d;
-    let v_init = e_undisc + input.debt_face * (-pre.r_minus_delta * input.maturity).exp();
+    let e_undisc = input.equity_value * pre.inv_disc_d;
+    let v_init = e_undisc + pre.pv_f * pre.inv_disc_d;
     let sigma_init = (input.equity_vol * e_undisc / v_init).max(1e-6);
 
     let mut u = [v_init.ln(), sigma_init.ln()];
     let mut v = v_init;
     let mut sigma = sigma_init;
-    let (mut res, mut d1, mut d2, mut phi_d1) = pre.eval_residuals_ln(v, u[0], sigma);
-    let mut res_inf = res[0].abs().max(res[1].abs());
+    let mut st = pre.eval_state_ln(v, u[0], sigma);
+    let mut res_inf = st.res[0].abs().max(st.res[1].abs());
     let mut newton_converged = res_inf <= config.residual_tol;
     let mut iters_used = usize::from(newton_converged);
 
@@ -788,8 +845,8 @@ pub fn solve_merton_2x2(
                 break;
             }
 
-            let (jt, _) = pre.jacobian_from_state(v, sigma, d1, d2, phi_d1);
-            let sol = match solve_2x2(jt, [-res[0], -res[1]]) {
+            let jt = pre.jacobian_scaled_from_state(v, sigma, &st);
+            let sol = match solve_2x2(jt, [-st.res[0], -st.res[1]]) {
                 Ok(s) if s.cond_estimate <= config.cond_fallback_threshold => s,
                 _ => break,
             };
@@ -802,16 +859,13 @@ pub fn solve_merton_2x2(
                 du[1] *= scale;
             }
 
-            let merit = 0.5 * (res[0] * res[0] + res[1] * res[1]);
+            let merit = 0.5 * (st.res[0] * st.res[0] + st.res[1] * st.res[1]);
             let mut eta = 1.0;
             let mut accepted = false;
             let mut next_u = u;
             let mut next_v = v;
             let mut next_s = sigma;
-            let mut next_res = res;
-            let mut next_d1 = d1;
-            let mut next_d2 = d2;
-            let mut next_phi_d1 = phi_d1;
+            let mut next_st = st;
             let mut next_res_inf = res_inf;
 
             for _ in 0..30 {
@@ -819,17 +873,14 @@ pub fn solve_merton_2x2(
                 let vc = cand[0].exp();
                 let sc = cand[1].exp();
                 if vc.is_finite() && sc.is_finite() && vc > 0.0 && sc > 0.0 {
-                    let (rc, cd1, cd2, cphi) = pre.eval_residuals_ln(vc, cand[0], sc);
-                    let mc = 0.5 * (rc[0] * rc[0] + rc[1] * rc[1]);
-                    let r_inf = rc[0].abs().max(rc[1].abs());
+                    let cs = pre.eval_state_ln(vc, cand[0], sc);
+                    let mc = 0.5 * (cs.res[0] * cs.res[0] + cs.res[1] * cs.res[1]);
+                    let r_inf = cs.res[0].abs().max(cs.res[1].abs());
                     if mc <= (1.0 - 1e-4 * eta) * merit || r_inf <= config.residual_tol {
                         next_u = cand;
                         next_v = vc;
                         next_s = sc;
-                        next_res = rc;
-                        next_d1 = cd1;
-                        next_d2 = cd2;
-                        next_phi_d1 = cphi;
+                        next_st = cs;
                         next_res_inf = r_inf;
                         accepted = true;
                         break;
@@ -846,15 +897,10 @@ pub fn solve_merton_2x2(
             u = next_u;
             v = next_v;
             sigma = next_s;
-            res = next_res;
-            d1 = next_d1;
-            d2 = next_d2;
-            phi_d1 = next_phi_d1;
+            st = next_st;
             res_inf = next_res_inf;
 
-            // Enforce both residual and forward-parameter accuracy (taking 1 extra polish step
-            // when ill-conditioning makes cond(J) * res_inf > step_tol).
-            let cond_floor = (v * pre.disc_d / pre.e_obs) * 64.0 * f64::EPSILON;
+            let cond_floor = (v * pre.disc_d * pre.inv_e_obs) * 64.0 * f64::EPSILON;
             let eff_res_tol = config.residual_tol.max(cond_floor);
             if res_inf <= config.residual_tol
                 && (step_inf <= config.step_tol || sol.cond_estimate * res_inf <= config.step_tol)
@@ -869,33 +915,35 @@ pub fn solve_merton_2x2(
         }
     }
 
-    let (asset_value, asset_vol, iterations, method, residual_norm, jacobian_det) =
+    let (asset_value, ln_v, asset_vol, final_st, iterations, method, residual_norm) =
         if newton_converged {
-            let (_, det) = pre.jacobian_from_state(v, sigma, d1, d2, phi_d1);
             (
                 v,
+                u[0],
                 sigma,
+                st,
                 iters_used,
                 MertonSolverMethod::Newton2x2,
                 res_inf,
-                det,
             )
         } else {
             let (v_fb, s_fb, it_fb) = solve_merton_1d_fallback(&pre, config)?;
-            let (final_res, _, det_fb) = pre.eval_scaled_system(v_fb, s_fb);
-            let rn = final_res[0].abs().max(final_res[1].abs());
+            let ln_v_fb = v_fb.ln();
+            let st_fb = pre.eval_state_ln(v_fb, ln_v_fb, s_fb);
+            let rn = st_fb.res[0].abs().max(st_fb.res[1].abs());
             (
                 v_fb,
+                ln_v_fb,
                 s_fb,
+                st_fb,
                 it_fb,
                 MertonSolverMethod::BracketedBrent1dFallback,
                 rn,
-                det_fb,
             )
         };
 
     // Enforce requested residual_tol, bounded below only by IEEE-754 forward conditioning floor (eps * V / E).
-    let cond_floor = (asset_value * pre.disc_d / pre.e_obs) * 64.0 * f64::EPSILON;
+    let cond_floor = (asset_value * pre.disc_d * pre.inv_e_obs) * 64.0 * f64::EPSILON;
     let eff_tol = config.residual_tol.max(cond_floor);
     if !residual_norm.is_finite() || residual_norm > eff_tol {
         return Err(MertonError::ConvergenceFailure {
@@ -905,16 +953,54 @@ pub fn solve_merton_2x2(
         });
     }
 
-    let valuation = pre.valuation_at(asset_value, asset_vol, input.asset_drift);
-
-    Ok(MertonInverseSolution {
+    Ok(MertonCoreSolution {
+        pre,
         asset_value,
+        ln_v,
         asset_vol,
-        valuation,
+        final_st,
         residual_norm,
         iterations,
-        jacobian_det,
         method,
+    })
+}
+
+/// Solves for latent `(V, sigma_A)` from observed `(E, sigma_E)` using exact 2×2 Newton–Raphson
+/// with log-coordinate Armijo backtracking and guaranteed 1D analytic bracket fallback.
+pub fn solve_merton_2x2(
+    input: &MertonInverseInput,
+    config: &MertonSolverConfig,
+) -> Result<MertonInverseSolution> {
+    input.validate()?;
+    require_positive("residual_tol", config.residual_tol)?;
+    require_positive("step_tol", config.step_tol)?;
+    if config.max_iter == 0 {
+        return Err(MertonError::InvalidInput {
+            name: "max_iter",
+            reason: "must be >= 1".to_string(),
+        });
+    }
+
+    let core = solve_merton_2x2_core(input, config)?;
+    let jacobian_det =
+        core.pre
+            .unscaled_det_from_state(core.asset_value, core.asset_vol, &core.final_st);
+    let valuation = core.pre.valuation_from_state(
+        core.asset_value,
+        core.ln_v,
+        core.asset_vol,
+        &core.final_st,
+        input.asset_drift,
+    );
+
+    Ok(MertonInverseSolution {
+        asset_value: core.asset_value,
+        asset_vol: core.asset_vol,
+        valuation,
+        residual_norm: core.residual_norm,
+        iterations: core.iterations,
+        jacobian_det,
+        method: core.method,
     })
 }
 
@@ -1165,10 +1251,72 @@ pub struct FlatMertonInverseOutput {
     pub iterations: Vec<usize>,
 }
 
-/// Solves contiguous Structure-of-Arrays (SoA) Merton 2×2 inverse slices in parallel via
-/// `std::thread::scope` without copying input columns (zero input clones, zero per-row allocations).
+impl FlatMertonInverseOutput {
+    /// Resizes all contiguous SoA columns to `n`, reusing existing heap allocations without zero-faulting.
+    pub fn prepare_len(&mut self, n: usize) {
+        self.asset_value.resize(n, 0.0);
+        self.asset_vol.resize(n, 0.0);
+        self.dd_q.resize(n, 0.0);
+        self.pd_q.resize(n, 0.0);
+        self.dd_p.resize(n, 0.0);
+        self.edf_p.resize(n, 0.0);
+        self.credit_spread.resize(n, 0.0);
+        self.lgd_q.resize(n, 0.0);
+        self.residual_norm.resize(n, 0.0);
+        self.iterations.resize(n, 0);
+    }
+}
+
+/// Reusable contiguous workspace buffers eliminating heap allocations across repeated
+/// parallel Merton 2×2 batch solves.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MertonBatchWorkspace {
+    /// Reusable SoA output arrays.
+    pub output: FlatMertonInverseOutput,
+}
+
+impl MertonBatchWorkspace {
+    /// Creates an empty Merton batch workspace.
+    pub const fn new() -> Self {
+        Self {
+            output: FlatMertonInverseOutput {
+                asset_value: Vec::new(),
+                asset_vol: Vec::new(),
+                dd_q: Vec::new(),
+                pd_q: Vec::new(),
+                dd_p: Vec::new(),
+                edf_p: Vec::new(),
+                credit_spread: Vec::new(),
+                lgd_q: Vec::new(),
+                residual_norm: Vec::new(),
+                iterations: Vec::new(),
+            },
+        }
+    }
+
+    /// Pre-allocates contiguous output arrays for `n` observations.
+    pub fn with_capacity(n: usize) -> Self {
+        Self {
+            output: FlatMertonInverseOutput {
+                asset_value: Vec::with_capacity(n),
+                asset_vol: Vec::with_capacity(n),
+                dd_q: Vec::with_capacity(n),
+                pd_q: Vec::with_capacity(n),
+                dd_p: Vec::with_capacity(n),
+                edf_p: Vec::with_capacity(n),
+                credit_spread: Vec::with_capacity(n),
+                lgd_q: Vec::with_capacity(n),
+                residual_norm: Vec::with_capacity(n),
+                iterations: Vec::with_capacity(n),
+            },
+        }
+    }
+}
+
+/// Solves contiguous Structure-of-Arrays (SoA) Merton 2×2 inverse slices in parallel directly
+/// into reusable `ws` buffers (zero heap allocation on repeated calls, skips unused Greeks).
 #[allow(clippy::too_many_arguments)]
-pub fn solve_merton_slices_parallel(
+pub fn solve_merton_slices_with_workspace(
     equity_value: &[f64],
     equity_vol: &[f64],
     debt_face: &[f64],
@@ -1178,7 +1326,37 @@ pub fn solve_merton_slices_parallel(
     asset_drift: &[f64],
     config: &MertonSolverConfig,
     num_threads: usize,
-) -> Result<FlatMertonInverseOutput> {
+    ws: &mut MertonBatchWorkspace,
+) -> Result<()> {
+    solve_merton_slices_into(
+        equity_value,
+        equity_vol,
+        debt_face,
+        maturity,
+        risk_free_rate,
+        payout_yield,
+        asset_drift,
+        config,
+        num_threads,
+        &mut ws.output,
+    )
+}
+
+/// Solves contiguous Structure-of-Arrays (SoA) Merton 2×2 inverse slices in parallel directly
+/// into reusable `out` buffers (zero heap allocation on repeated calls, skips unused Greeks).
+#[allow(clippy::too_many_arguments)]
+pub fn solve_merton_slices_into(
+    equity_value: &[f64],
+    equity_vol: &[f64],
+    debt_face: &[f64],
+    maturity: &[f64],
+    risk_free_rate: &[f64],
+    payout_yield: &[f64],
+    asset_drift: &[f64],
+    config: &MertonSolverConfig,
+    num_threads: usize,
+    out: &mut FlatMertonInverseOutput,
+) -> Result<()> {
     let n = equity_value.len();
     if equity_vol.len() != n
         || debt_face.len() != n
@@ -1200,24 +1378,20 @@ pub fn solve_merton_slices_parallel(
             ),
         });
     }
+    require_positive("residual_tol", config.residual_tol)?;
+    require_positive("step_tol", config.step_tol)?;
+    if config.max_iter == 0 {
+        return Err(MertonError::InvalidInput {
+            name: "max_iter",
+            reason: "must be >= 1".to_string(),
+        });
+    }
+    out.prepare_len(n);
     if n == 0 {
-        return Ok(FlatMertonInverseOutput::default());
+        return Ok(());
     }
 
     let has_drift = !asset_drift.is_empty();
-    let mut out = FlatMertonInverseOutput {
-        asset_value: vec![0.0; n],
-        asset_vol: vec![0.0; n],
-        dd_q: vec![0.0; n],
-        pd_q: vec![0.0; n],
-        dd_p: vec![0.0; n],
-        edf_p: vec![0.0; n],
-        credit_spread: vec![0.0; n],
-        lgd_q: vec![0.0; n],
-        residual_norm: vec![0.0; n],
-        iterations: vec![0; n],
-    };
-
     let workers = resolve_thread_count(num_threads, n);
     let chunk_size = n.div_ceil(workers);
 
@@ -1275,28 +1449,35 @@ pub fn solve_merton_slices_parallel(
 
             handles.push(scope.spawn(move || -> Result<()> {
                 for i in 0..len {
-                    let sol = solve_merton_2x2(
-                        &MertonInverseInput {
-                            equity_value: eq[i],
-                            equity_vol: eqv[i],
-                            debt_face: df[i],
-                            maturity: mat[i],
-                            risk_free_rate: rf[i],
-                            payout_yield: py[i],
-                            asset_drift: dr.map(|d| d[i]),
-                        },
-                        config,
-                    )?;
-                    vc[i] = sol.asset_value;
-                    sc[i] = sol.asset_vol;
-                    ddqc[i] = sol.valuation.dd_q;
-                    pdqc[i] = sol.valuation.pd_q;
-                    ddpc[i] = sol.valuation.dd_p;
-                    edfpc[i] = sol.valuation.edf_p;
-                    spc[i] = sol.valuation.credit_spread;
-                    lgdc[i] = sol.valuation.lgd_q;
-                    resc[i] = sol.residual_norm;
-                    itc[i] = sol.iterations;
+                    let input = MertonInverseInput {
+                        equity_value: eq[i],
+                        equity_vol: eqv[i],
+                        debt_face: df[i],
+                        maturity: mat[i],
+                        risk_free_rate: rf[i],
+                        payout_yield: py[i],
+                        asset_drift: dr.map(|d| d[i]),
+                    };
+                    input.validate()?;
+                    let core = solve_merton_2x2_core(&input, config)?;
+                    let (dd_q, pd_q, dd_p, edf_p, credit_spread, lgd_q) =
+                        core.pre.summary_from_state(
+                            core.asset_value,
+                            core.ln_v,
+                            core.asset_vol,
+                            &core.final_st,
+                            input.asset_drift,
+                        );
+                    vc[i] = core.asset_value;
+                    sc[i] = core.asset_vol;
+                    ddqc[i] = dd_q;
+                    pdqc[i] = pd_q;
+                    ddpc[i] = dd_p;
+                    edfpc[i] = edf_p;
+                    spc[i] = credit_spread;
+                    lgdc[i] = lgd_q;
+                    resc[i] = core.residual_norm;
+                    itc[i] = core.iterations;
                 }
                 Ok(())
             }));
@@ -1307,7 +1488,7 @@ pub fn solve_merton_slices_parallel(
             match h.join() {
                 Ok(res) => joined.push(res),
                 Err(_) => joined.push(Err(MertonError::Io {
-                    message: "worker thread panicked in merton::solve_merton_slices_parallel"
+                    message: "worker thread panicked in merton::solve_merton_slices_into"
                         .to_string(),
                 })),
             }
@@ -1318,6 +1499,36 @@ pub fn solve_merton_slices_parallel(
     for r in results {
         r?;
     }
+    Ok(())
+}
+
+/// Solves contiguous Structure-of-Arrays (SoA) Merton 2×2 inverse slices in parallel via
+/// `std::thread::scope` without copying input columns (zero input clones, zero per-row allocations).
+#[allow(clippy::too_many_arguments)]
+pub fn solve_merton_slices_parallel(
+    equity_value: &[f64],
+    equity_vol: &[f64],
+    debt_face: &[f64],
+    maturity: &[f64],
+    risk_free_rate: &[f64],
+    payout_yield: &[f64],
+    asset_drift: &[f64],
+    config: &MertonSolverConfig,
+    num_threads: usize,
+) -> Result<FlatMertonInverseOutput> {
+    let mut out = FlatMertonInverseOutput::default();
+    solve_merton_slices_into(
+        equity_value,
+        equity_vol,
+        debt_face,
+        maturity,
+        risk_free_rate,
+        payout_yield,
+        asset_drift,
+        config,
+        num_threads,
+        &mut out,
+    )?;
     Ok(out)
 }
 
@@ -1360,19 +1571,27 @@ pub(crate) fn invert_asset_value_1d_precomp(
     tol: f64,
     scale_tol: f64,
 ) -> Result<f64> {
+    let drift_t = (r_minus_delta + half_s2) * maturity;
+    let inv_s_sqrt_t = 1.0 / s_sqrt_t;
+    let ln_f = debt_face.ln();
+    let pv_f = debt_face * disc_r;
+
     let mut v = if v_hint > lo && v_hint < hi {
         v_hint
     } else {
-        let (e_hi, _, _, _, _) = bs_equity_precomp(
-            hi,
-            debt_face,
-            maturity,
-            r_minus_delta,
-            s_sqrt_t,
-            half_s2,
-            disc_d,
-            disc_r,
-        );
+        let d1 = (hi.ln() - ln_f + drift_t) * inv_s_sqrt_t;
+        let d2 = d1 - s_sqrt_t;
+        let (phi_d1, _, exp_d1, ex_d1_abs) = norm_cdf_sf_ext_fast(d1);
+        let (phi_d2, _, _, ex_d2_abs) = norm_cdf_sf_ext_fast(d2);
+        let e_hi = if d1 < -3.0 {
+            if exp_d1 == 0.0 {
+                0.0
+            } else {
+                (0.5 * hi * disc_d * exp_d1 * (ex_d1_abs - ex_d2_abs)).max(0.0)
+            }
+        } else {
+            (hi * disc_d * phi_d1 - pv_f * phi_d2).max(0.0)
+        };
         if (e_hi - equity_value).abs() <= scale_tol {
             return Ok(hi);
         }
@@ -1380,16 +1599,19 @@ pub(crate) fn invert_asset_value_1d_precomp(
     };
 
     for _ in 0..64 {
-        let (e_val, _, _, phi_d1, _) = bs_equity_precomp(
-            v,
-            debt_face,
-            maturity,
-            r_minus_delta,
-            s_sqrt_t,
-            half_s2,
-            disc_d,
-            disc_r,
-        );
+        let d1 = (v.ln() - ln_f + drift_t) * inv_s_sqrt_t;
+        let d2 = d1 - s_sqrt_t;
+        let (phi_d1, _, exp_d1, ex_d1_abs) = norm_cdf_sf_ext_fast(d1);
+        let (phi_d2, _, _, ex_d2_abs) = norm_cdf_sf_ext_fast(d2);
+        let e_val = if d1 < -3.0 {
+            if exp_d1 == 0.0 {
+                0.0
+            } else {
+                (0.5 * v * disc_d * exp_d1 * (ex_d1_abs - ex_d2_abs)).max(0.0)
+            }
+        } else {
+            (v * disc_d * phi_d1 - pv_f * phi_d2).max(0.0)
+        };
         let diff = e_val - equity_value;
         if diff.abs() <= scale_tol {
             return Ok(v);

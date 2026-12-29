@@ -1344,3 +1344,125 @@ fn test_stage3_simd_workspace_and_flat_parallel_parity() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_deepening_pass2_tiled_matmul_qr_workspace_and_merton_ws() -> Result<()> {
+    use merton_core::io::read_firm_month_panel_fast;
+    use merton_core::linalg::{
+        matmul_with_workspace, qr_factorize_with_workspace, qr_solve, LinalgWorkspace,
+    };
+    use merton_core::merton::{solve_merton_slices_with_workspace, MertonBatchWorkspace};
+
+    // 1. Cache-blocked 32x64x32 matmul with 4x4 register micro-kernel on odd dims (71x67 * 67x73).
+    let (m, k, n) = (71usize, 67usize, 73usize);
+    let a_data: Vec<f64> = (0..m * k)
+        .map(|idx| 0.5 * ((idx as f64) * 0.13).sin() + 0.1)
+        .collect();
+    let b_data: Vec<f64> = (0..k * n)
+        .map(|idx| 0.5 * ((idx as f64) * 0.17).cos() - 0.05)
+        .collect();
+    let a = Matrix::from_row_major(m, k, a_data.clone())?;
+    let b = Matrix::from_row_major(k, n, b_data.clone())?;
+    let mut lws = LinalgWorkspace::with_capacity(73);
+    let mut c = Matrix::zeros(m, n)?;
+    matmul_with_workspace(&a, &b, &mut lws, &mut c)?;
+    for i in 0..m {
+        for j in 0..n {
+            let mut acc = 0.0;
+            for p in 0..k {
+                acc += a_data[i * k + p] * b_data[p * n + j];
+            }
+            assert_close(c.get(i, j)?, acc, 1e-12, "tiled matmul 71x67x73");
+        }
+    }
+
+    // 2. Reused LinalgWorkspace for Householder QR factorization across repeated calls.
+    let x = Matrix::from_row_major(5, 2, vec![1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0, 1.0, 5.0])?;
+    let qr1 = qr_factorize_with_workspace(&x, &mut lws)?;
+    let qr2 = qr_factorize_with_workspace(&x, &mut lws)?;
+    let beta1 = qr_solve(&qr1, &[3.0, 5.0, 7.0, 9.0, 11.0])?;
+    let beta2 = qr_solve(&qr2, &[3.0, 5.0, 7.0, 9.0, 11.0])?;
+    assert_close(beta1[0], 1.0, 1e-13, "qr ws intercept");
+    assert_close(beta1[1], 2.0, 1e-13, "qr ws slope");
+    assert_eq!(beta1[0].to_bits(), beta2[0].to_bits());
+    assert_eq!(beta1[1].to_bits(), beta2[1].to_bits());
+
+    // 3. Reused MertonBatchWorkspace across different batch sizes.
+    let mut mws = MertonBatchWorkspace::with_capacity(8);
+    let cfg = MertonSolverConfig::default();
+    let mut eq = Vec::new();
+    let mut eqv = Vec::new();
+    let mut df = Vec::new();
+    let mut mat = Vec::new();
+    let mut rf = Vec::new();
+    let mut py = Vec::new();
+    let mut dr = Vec::new();
+    for i in 0..8 {
+        let p = MertonParams {
+            asset_value: 120.0 + 10.0 * (i as f64),
+            asset_vol: 0.22 + 0.01 * (i as f64),
+            debt_face: 80.0,
+            maturity: 1.0,
+            risk_free_rate: 0.04,
+            payout_yield: 0.01,
+            asset_drift: Some(0.08),
+        };
+        let mv = price_merton(&p)?;
+        eq.push(mv.equity_value);
+        eqv.push(mv.equity_vol);
+        df.push(p.debt_face);
+        mat.push(p.maturity);
+        rf.push(p.risk_free_rate);
+        py.push(p.payout_yield);
+        dr.push(0.08);
+    }
+    solve_merton_slices_with_workspace(&eq, &eqv, &df, &mat, &rf, &py, &dr, &cfg, 2, &mut mws)?;
+    assert_eq!(mws.output.asset_value.len(), 8);
+    let v0 = mws.output.asset_value[0];
+    solve_merton_slices_with_workspace(
+        &eq[..3],
+        &eqv[..3],
+        &df[..3],
+        &mat[..3],
+        &rf[..3],
+        &py[..3],
+        &dr[..3],
+        &cfg,
+        1,
+        &mut mws,
+    )?;
+    assert_eq!(mws.output.asset_value.len(), 3);
+    assert_eq!(mws.output.asset_value[0].to_bits(), v0.to_bits());
+
+    // 4. Bit-exact Clinger fast-decimal + scientific fallback in parallel CSV reader.
+    let tmp_path = std::env::temp_dir().join("merton_rs_pass2_csv_parse.csv");
+    let mut buf = String::from(
+        "firm_id,period,equity,equity_vol,short_term_debt,long_term_debt,risk_free_rate,payout_yield,maturity,asset_drift\n",
+    );
+    for i in 0..4000 {
+        buf.push_str(&format!(
+            "F{:03},2024-01,{:.6},{:.6},50.123456,120.654321,4.1234e-2,0.015000,1.0,-0.02500000000000123\n",
+            i % 20,
+            150.123456 + (i as f64) * 0.01,
+            0.25 + ((i % 7) as f64) * 0.02
+        ));
+    }
+    std::fs::write(&tmp_path, &buf)?;
+    let fp = read_firm_month_panel_fast(&tmp_path, 0.5, false)?;
+    let _ = std::fs::remove_file(&tmp_path);
+    assert_eq!(fp.len(), 4000);
+    assert_eq!(fp.firm_names.len(), 20);
+    assert_eq!(fp.risk_free_rate[0].to_bits(), 4.1234e-2_f64.to_bits());
+    assert_eq!(
+        fp.asset_drift[0].to_bits(),
+        (-0.02500000000000123_f64).to_bits()
+    );
+    assert_close(
+        fp.equity[3999],
+        150.123456 + 3999.0 * 0.01,
+        1e-12,
+        "fast csv parallel row 3999",
+    );
+
+    Ok(())
+}

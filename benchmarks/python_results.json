@@ -2,14 +2,15 @@
   "engine": "python_numpy_scipy",
   "numpy_version": "2.6.0",
   "pandas_version": "3.1.2",
+  "scale_ms_median": 622.9371830122545,
   "parity": {
     "input": "/tmp/rust-econ-fleet/repos/merton-rs/benchmarks/data/parity.csv",
     "n_rows": 1000,
     "n_kmv_rows": 450,
-    "io_ms": 1.9150640000589192,
-    "compute_ms": 2424.2763250076678,
-    "elapsed_ms": 2426.1927919869777,
-    "peak_rss_mb": 131.8046875,
+    "io_ms": 1.8555590067990124,
+    "compute_ms": 2425.4538679961115,
+    "elapsed_ms": 2427.3106190084945,
+    "peak_rss_mb": 131.5234375,
     "max_residual": 2.4144965493106305e-15,
     "summary": {
       "mean_asset_value": 763.3121461931759,
@@ -29,23 +30,23 @@
     "mode": "merton_2x2_vectorized",
     "runs": 3,
     "n_rows": 600000,
-    "cold_e2e_ms": 846.1287009995431,
-    "median_e2e_ms": 696.4492289989721,
-    "median_io_ms": 110.19323399523273,
-    "median_warm_compute_ms": 540.8137049817014,
-    "rows_per_sec_warm": 1109439.3401518941,
-    "rows_per_sec_e2e": 861512.907211339,
+    "cold_e2e_ms": 716.7338560102507,
+    "median_e2e_ms": 622.9371830122545,
+    "median_io_ms": 101.7424059973564,
+    "median_warm_compute_ms": 504.71225898945704,
+    "rows_per_sec_warm": 1188796.169130763,
+    "rows_per_sec_e2e": 963178.9791366438,
     "e2e_ms_runs": [
-      846.1287009995431,
-      696.4492289989721,
-      661.9284350017551
+      716.7338560102507,
+      622.9371830122545,
+      610.9148309915327
     ],
     "warm_compute_ms_runs": [
-      535.4546949965879,
-      580.1317229925189,
-      540.8137049817014
+      496.2204889743589,
+      522.1616909839213,
+      504.71225898945704
     ],
-    "peak_rss_mb": 576.40234375,
+    "peak_rss_mb": 576.3125,
     "estimates": {
       "mean_asset_value": 1423.4441057971717,
       "median_asset_value": 479.61985484248316,
@@ -66,7 +67,7 @@
   "edgar_real": {
     "input": "/tmp/rust-econ-fleet/real_data/corporate_debt_at_risk_real.csv",
     "n_rows": 17,
-    "elapsed_ms": 6.909616000484675,
+    "elapsed_ms": 6.543379015056416,
     "estimates": {
       "mean_implied_dd_p": 0.9281198463537648,
       "mean_implied_edf_p": 0.26196682687696443,
@@ -298,5 +299,5 @@
       }
     ]
   },
-  "peak_rss_mb": 576.40234375
+  "peak_rss_mb": 576.3125
 }

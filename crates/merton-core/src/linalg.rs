@@ -337,7 +337,10 @@ pub fn matvec(a: &Matrix, x: &[f64]) -> Result<Vec<f64>> {
     Ok(out)
 }
 
-/// Computes dense matrix-matrix product `A * B` into `out` reusing `ws` transpose buffer (zero inner allocation).
+/// Computes dense matrix-matrix product `A * B` into `out` reusing `ws` scratch storage
+/// (zero inner allocation). Uses an L1 cache-blocked `32×64×32` kernel with a `4×4`
+/// register-tiled micro-kernel for larger matrices (`m * k * n > 4096`) and a cache-friendly
+/// transposed 4x-unrolled dot-product kernel for small matrices.
 pub fn matmul_with_workspace(
     a: &Matrix,
     b: &Matrix,
@@ -359,18 +362,165 @@ pub fn matmul_with_workspace(
             actual: format!("output matrix {}x{}", out.rows(), out.cols()),
         });
     }
-    // Transpose B into contiguous rows so every inner product is unit-stride 4x-unrolled SIMD.
-    b.transpose_into_buf(&mut ws.scratch_a);
-    let bt = &ws.scratch_a[..n * k];
-    for r in 0..m {
-        let a_row = &a.data[r * k..(r + 1) * k];
-        let out_row = &mut out.data[r * n..(r + 1) * n];
-        for (c, slot) in out_row.iter_mut().enumerate() {
-            let bt_row = &bt[c * k..(c + 1) * k];
-            let val = dot_f64_4x_unchecked(a_row, bt_row);
-            require_finite("matrix_entry", val)?;
-            *slot = val;
+
+    if m.saturating_mul(k).saturating_mul(n) <= 4096 {
+        // Small-matrix fast path: transpose B into contiguous rows for unit-stride 4x-unrolled dots.
+        b.transpose_into_buf(&mut ws.scratch_a);
+        let bt = &ws.scratch_a[..n * k];
+        for r in 0..m {
+            let a_row = &a.data[r * k..(r + 1) * k];
+            let out_row = &mut out.data[r * n..(r + 1) * n];
+            for (c, slot) in out_row.iter_mut().enumerate() {
+                let bt_row = &bt[c * k..(c + 1) * k];
+                let val = dot_f64_4x_unchecked(a_row, bt_row);
+                require_finite("matrix_entry", val)?;
+                *slot = val;
+            }
         }
+        return Ok(());
+    }
+
+    // L1 cache-blocked & 4x4 register-tiled micro-kernel with packed B panel (16 KiB <= L1d).
+    const BM: usize = 32;
+    const BK: usize = 64;
+    const BN: usize = 32;
+
+    out.data.fill(0.0);
+    ws.scratch_a.resize(BK * BN, 0.0);
+    let b_pack = &mut ws.scratch_a[..BK * BN];
+
+    let mut kk = 0usize;
+    while kk < k {
+        let k_end = (kk + BK).min(k);
+        let bk_len = k_end - kk;
+        let mut jj = 0usize;
+        while jj < n {
+            let j_end = (jj + BN).min(n);
+            let bn_len = j_end - jj;
+
+            // Pack B[kk..k_end, jj..j_end] contiguously into L1-resident scratch panel.
+            for p in 0..bk_len {
+                let src_row = &b.data[(kk + p) * n + jj..(kk + p) * n + j_end];
+                let dst_row = &mut b_pack[p * bn_len..(p + 1) * bn_len];
+                dst_row.copy_from_slice(src_row);
+            }
+
+            let mut ii = 0usize;
+            while ii < m {
+                let i_end = (ii + BM).min(m);
+                let mut i = ii;
+                while i + 4 <= i_end {
+                    let r0 = &a.data[i * k + kk..i * k + k_end];
+                    let r1 = &a.data[(i + 1) * k + kk..(i + 1) * k + k_end];
+                    let r2 = &a.data[(i + 2) * k + kk..(i + 2) * k + k_end];
+                    let r3 = &a.data[(i + 3) * k + kk..(i + 3) * k + k_end];
+
+                    let mut jc = 0usize;
+                    while jc + 4 <= bn_len {
+                        let col = jj + jc;
+                        let mut c00 = out.data[i * n + col];
+                        let mut c01 = out.data[i * n + col + 1];
+                        let mut c02 = out.data[i * n + col + 2];
+                        let mut c03 = out.data[i * n + col + 3];
+                        let mut c10 = out.data[(i + 1) * n + col];
+                        let mut c11 = out.data[(i + 1) * n + col + 1];
+                        let mut c12 = out.data[(i + 1) * n + col + 2];
+                        let mut c13 = out.data[(i + 1) * n + col + 3];
+                        let mut c20 = out.data[(i + 2) * n + col];
+                        let mut c21 = out.data[(i + 2) * n + col + 1];
+                        let mut c22 = out.data[(i + 2) * n + col + 2];
+                        let mut c23 = out.data[(i + 2) * n + col + 3];
+                        let mut c30 = out.data[(i + 3) * n + col];
+                        let mut c31 = out.data[(i + 3) * n + col + 1];
+                        let mut c32 = out.data[(i + 3) * n + col + 2];
+                        let mut c33 = out.data[(i + 3) * n + col + 3];
+
+                        for p in 0..bk_len {
+                            let bp = &b_pack[p * bn_len + jc..p * bn_len + jc + 4];
+                            let b0 = bp[0];
+                            let b1 = bp[1];
+                            let b2 = bp[2];
+                            let b3 = bp[3];
+                            let a0 = r0[p];
+                            let a1 = r1[p];
+                            let a2 = r2[p];
+                            let a3 = r3[p];
+                            c00 += a0 * b0;
+                            c01 += a0 * b1;
+                            c02 += a0 * b2;
+                            c03 += a0 * b3;
+                            c10 += a1 * b0;
+                            c11 += a1 * b1;
+                            c12 += a1 * b2;
+                            c13 += a1 * b3;
+                            c20 += a2 * b0;
+                            c21 += a2 * b1;
+                            c22 += a2 * b2;
+                            c23 += a2 * b3;
+                            c30 += a3 * b0;
+                            c31 += a3 * b1;
+                            c32 += a3 * b2;
+                            c33 += a3 * b3;
+                        }
+
+                        out.data[i * n + col] = c00;
+                        out.data[i * n + col + 1] = c01;
+                        out.data[i * n + col + 2] = c02;
+                        out.data[i * n + col + 3] = c03;
+                        out.data[(i + 1) * n + col] = c10;
+                        out.data[(i + 1) * n + col + 1] = c11;
+                        out.data[(i + 1) * n + col + 2] = c12;
+                        out.data[(i + 1) * n + col + 3] = c13;
+                        out.data[(i + 2) * n + col] = c20;
+                        out.data[(i + 2) * n + col + 1] = c21;
+                        out.data[(i + 2) * n + col + 2] = c22;
+                        out.data[(i + 2) * n + col + 3] = c23;
+                        out.data[(i + 3) * n + col] = c30;
+                        out.data[(i + 3) * n + col + 1] = c31;
+                        out.data[(i + 3) * n + col + 2] = c32;
+                        out.data[(i + 3) * n + col + 3] = c33;
+                        jc += 4;
+                    }
+
+                    while jc < bn_len {
+                        let col = jj + jc;
+                        let mut c0 = out.data[i * n + col];
+                        let mut c1 = out.data[(i + 1) * n + col];
+                        let mut c2 = out.data[(i + 2) * n + col];
+                        let mut c3 = out.data[(i + 3) * n + col];
+                        for p in 0..bk_len {
+                            let bv = b_pack[p * bn_len + jc];
+                            c0 += r0[p] * bv;
+                            c1 += r1[p] * bv;
+                            c2 += r2[p] * bv;
+                            c3 += r3[p] * bv;
+                        }
+                        out.data[i * n + col] = c0;
+                        out.data[(i + 1) * n + col] = c1;
+                        out.data[(i + 2) * n + col] = c2;
+                        out.data[(i + 3) * n + col] = c3;
+                        jc += 1;
+                    }
+                    i += 4;
+                }
+
+                while i < i_end {
+                    let a_row = &a.data[i * k + kk..i * k + k_end];
+                    let out_slice = &mut out.data[i * n + jj..i * n + j_end];
+                    for (p, &av) in a_row.iter().enumerate() {
+                        axpy_f64_4x_unchecked(out_slice, av, &b_pack[p * bn_len..(p + 1) * bn_len]);
+                    }
+                    i += 1;
+                }
+                ii += BM;
+            }
+            jj += BN;
+        }
+        kk += BK;
+    }
+
+    for &val in &out.data {
+        require_finite("matrix_entry", val)?;
     }
     Ok(())
 }
@@ -652,8 +802,11 @@ pub fn cholesky_solve(factor: &CholeskyFactor, b: &[f64]) -> Result<Vec<f64>> {
 }
 
 /// Computes the Householder QR factorization `A = Q * R` for `rows >= cols`
-/// using unit-stride 4x-unrolled row reductions and reusable workspace buffers.
-pub fn qr_factorize(a: &Matrix) -> Result<QrFactorization> {
+/// reusing `ws` scratch buffers (zero inner temporary vector allocations).
+pub fn qr_factorize_with_workspace(
+    a: &Matrix,
+    ws: &mut LinalgWorkspace,
+) -> Result<QrFactorization> {
     let m = a.rows();
     let n = a.cols();
     if m < n {
@@ -665,8 +818,10 @@ pub fn qr_factorize(a: &Matrix) -> Result<QrFactorization> {
 
     let mut r = a.clone();
     let mut q = Matrix::identity(m)?;
-    let mut v = vec![0.0; m];
-    let mut dot_scratch = vec![0.0; n];
+    ws.scratch_a.resize(m, 0.0);
+    ws.scratch_b.resize(n, 0.0);
+    let v = &mut ws.scratch_a[..m];
+    let dot_scratch = &mut ws.scratch_b[..n];
 
     for k in 0..n {
         let mut col_max = 0.0_f64;
@@ -722,6 +877,13 @@ pub fn qr_factorize(a: &Matrix) -> Result<QrFactorization> {
     }
 
     Ok(QrFactorization { q, r })
+}
+
+/// Computes the Householder QR factorization `A = Q * R` for `rows >= cols`
+/// using unit-stride 4x-unrolled row reductions and reusable workspace buffers.
+pub fn qr_factorize(a: &Matrix) -> Result<QrFactorization> {
+    let mut ws = LinalgWorkspace::with_capacity(a.rows().max(a.cols()));
+    qr_factorize_with_workspace(a, &mut ws)
 }
 
 /// Solves the linear least-squares problem `min_x ||A * x - b||_2` using [`QrFactorization`].

@@ -222,7 +222,7 @@ struct VasicekQuad {
     z_q: f64,
     sqrt_rho: f64,
     inv_sqrt_one_minus_rho: f64,
-    z_nodes: [f64; 32],
+    scaled_z_nodes: [f64; 32],
     norm_weights: [f64; 32],
 }
 
@@ -233,17 +233,21 @@ impl VasicekQuad {
         let mut wi = [0.0f64; 32];
         gauss_legendre_into(&mut xi, &mut wi)?;
 
+        let sqrt_rho = correlation.sqrt();
+        let inv_sqrt_one_minus_rho = 1.0 / (1.0 - correlation).sqrt();
+        let rho_scale = sqrt_rho * inv_sqrt_one_minus_rho;
+
         // Exact analytic Gaussian-decay cutoff: 0.5 * (z_hi^2 - max(z_q, 0)^2) = 40,
         // so phi(z_hi) / phi(max(z_q, 0)) = exp(-40) ~= 4.25e-18 (machine precision for 32-pt GL).
         let z_hi = (z_q.max(0.0).powi(2) + 80.0).sqrt();
         let half_len = 0.5 * (z_hi - z_q);
-        let mut z_nodes = [0.0f64; 32];
+        let mut scaled_z_nodes = [0.0f64; 32];
         let mut norm_weights = [0.0f64; 32];
         let mut w_sum = KahanSum::new();
         for i in 0..32 {
             let z = z_q + half_len * (xi[i] + 1.0);
             let wt = half_len * wi[i] * norm_pdf(z);
-            z_nodes[i] = z;
+            scaled_z_nodes[i] = rho_scale * z;
             norm_weights[i] = wt;
             w_sum.add(wt);
         }
@@ -254,9 +258,9 @@ impl VasicekQuad {
 
         Ok(Self {
             z_q,
-            sqrt_rho: correlation.sqrt(),
-            inv_sqrt_one_minus_rho: 1.0 / (1.0 - correlation).sqrt(),
-            z_nodes,
+            sqrt_rho,
+            inv_sqrt_one_minus_rho,
+            scaled_z_nodes,
             norm_weights,
         })
     }
@@ -272,22 +276,21 @@ impl VasicekQuad {
         let z_pd = norm_inv_cdf_fast(pd);
         let pd_var = norm_cdf_fast((z_pd + self.sqrt_rho * self.z_q) * self.inv_sqrt_one_minus_rho);
 
-        // 4x-unrolled reduction over the 32 stack-resident Gauss-Legendre tail nodes.
-        let scale = self.inv_sqrt_one_minus_rho;
-        let sr = self.sqrt_rho;
+        // 4x-unrolled reduction over the 32 stack-resident pre-scaled Gauss-Legendre tail nodes.
+        let z_pd_scaled = z_pd * self.inv_sqrt_one_minus_rho;
         let mut acc0 = 0.0;
         let mut acc1 = 0.0;
         let mut acc2 = 0.0;
         let mut acc3 = 0.0;
         let mut k = 0usize;
         while k < 32 {
-            acc0 += self.norm_weights[k] * norm_cdf_fast((z_pd + sr * self.z_nodes[k]) * scale);
+            acc0 += self.norm_weights[k] * norm_cdf_fast(z_pd_scaled + self.scaled_z_nodes[k]);
             acc1 +=
-                self.norm_weights[k + 1] * norm_cdf_fast((z_pd + sr * self.z_nodes[k + 1]) * scale);
+                self.norm_weights[k + 1] * norm_cdf_fast(z_pd_scaled + self.scaled_z_nodes[k + 1]);
             acc2 +=
-                self.norm_weights[k + 2] * norm_cdf_fast((z_pd + sr * self.z_nodes[k + 2]) * scale);
+                self.norm_weights[k + 2] * norm_cdf_fast(z_pd_scaled + self.scaled_z_nodes[k + 2]);
             acc3 +=
-                self.norm_weights[k + 3] * norm_cdf_fast((z_pd + sr * self.z_nodes[k + 3]) * scale);
+                self.norm_weights[k + 3] * norm_cdf_fast(z_pd_scaled + self.scaled_z_nodes[k + 3]);
             k += 4;
         }
         let es_total = (acc0 + acc1) + (acc2 + acc3);

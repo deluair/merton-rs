@@ -2,7 +2,7 @@
   "repo": "merton-rs",
   "crate": "merton",
   "domain": "finance",
-  "measured_at_utc": "2026-12-29T10:48:45Z",
+  "measured_at_utc": "2026-12-29T17:23:21Z",
   "primary_host": "b2",
   "engines": {
     "rust_b2": null,
@@ -11,14 +11,15 @@
       "engine": "python_numpy_scipy",
       "numpy_version": "2.6.0",
       "pandas_version": "3.1.2",
+      "scale_ms_median": 622.9371830122545,
       "parity": {
         "input": "/tmp/rust-econ-fleet/repos/merton-rs/benchmarks/data/parity.csv",
         "n_rows": 1000,
         "n_kmv_rows": 450,
-        "io_ms": 1.9150640000589192,
-        "compute_ms": 2424.2763250076678,
-        "elapsed_ms": 2426.1927919869777,
-        "peak_rss_mb": 131.8046875,
+        "io_ms": 1.8555590067990124,
+        "compute_ms": 2425.4538679961115,
+        "elapsed_ms": 2427.3106190084945,
+        "peak_rss_mb": 131.5234375,
         "max_residual": 2.4144965493106305e-15,
         "summary": {
           "mean_asset_value": 763.3121461931759,
@@ -38,23 +39,23 @@
         "mode": "merton_2x2_vectorized",
         "runs": 3,
         "n_rows": 600000,
-        "cold_e2e_ms": 846.1287009995431,
-        "median_e2e_ms": 696.4492289989721,
-        "median_io_ms": 110.19323399523273,
-        "median_warm_compute_ms": 540.8137049817014,
-        "rows_per_sec_warm": 1109439.3401518941,
-        "rows_per_sec_e2e": 861512.907211339,
+        "cold_e2e_ms": 716.7338560102507,
+        "median_e2e_ms": 622.9371830122545,
+        "median_io_ms": 101.7424059973564,
+        "median_warm_compute_ms": 504.71225898945704,
+        "rows_per_sec_warm": 1188796.169130763,
+        "rows_per_sec_e2e": 963178.9791366438,
         "e2e_ms_runs": [
-          846.1287009995431,
-          696.4492289989721,
-          661.9284350017551
+          716.7338560102507,
+          622.9371830122545,
+          610.9148309915327
         ],
         "warm_compute_ms_runs": [
-          535.4546949965879,
-          580.1317229925189,
-          540.8137049817014
+          496.2204889743589,
+          522.1616909839213,
+          504.71225898945704
         ],
-        "peak_rss_mb": 576.40234375,
+        "peak_rss_mb": 576.3125,
         "estimates": {
           "mean_asset_value": 1423.4441057971717,
           "median_asset_value": 479.61985484248316,
@@ -75,7 +76,7 @@
       "edgar_real": {
         "input": "/tmp/rust-econ-fleet/real_data/corporate_debt_at_risk_real.csv",
         "n_rows": 17,
-        "elapsed_ms": 6.909616000484675,
+        "elapsed_ms": 6.543379015056416,
         "estimates": {
           "mean_implied_dd_p": 0.9281198463537648,
           "mean_implied_edf_p": 0.26196682687696443,
@@ -307,7 +308,7 @@
           }
         ]
       },
-      "peak_rss_mb": 576.40234375
+      "peak_rss_mb": 576.3125
     },
     "r_m5": {
       "engine": "R",
@@ -324,16 +325,16 @@
         "mean_leland_vb_opt": 236.31331506525626,
         "mean_leland_optimal_leverage": 0.573959100931113
       },
-      "parity_ms": 3173,
-      "scale_ms_median": 605.9999999999999,
+      "parity_ms": 2792.0000000000005,
+      "scale_ms_median": 569.0000000000003,
       "scale_runs_ms": [
-        793.0000000000001,
-        605.9999999999999,
-        605.0000000000005
+        744.0000000000002,
+        569.0000000000003,
+        556
       ],
       "scale_n": 600000,
-      "scale_io_ms_median": 20.000000000000462,
-      "scale_compute_ms_median": 586.9999999999998,
+      "scale_io_ms_median": 20.000000000000018,
+      "scale_compute_ms_median": 551.0000000000006,
       "scale_metrics": {
         "mean_asset_value": 1423.4441057971721,
         "median_asset_value": 479.61985484248316,
@@ -368,47 +369,54 @@
       "n_rows": 600000,
       "n_firms": 5000,
       "n_estimated": 600000,
-      "cold_e2e_ms": 146.625125,
-      "median_e2e_ms": 146.845417,
-      "median_io_ms": 99.897292,
-      "median_warm_compute_ms": 47.359458000000004,
-      "min_warm_compute_ms": 47.328375,
-      "rows_per_sec_warm": 12669063.906939136,
-      "rows_per_sec_e2e": 4085929.355221212,
+      "scale_ms_median": 52.5845,
+      "cold_e2e_ms": 58.126042000000005,
+      "median_e2e_ms": 52.5845,
+      "median_io_ms": 19.408958000000002,
+      "median_warm_compute_ms": 32.681458,
+      "min_warm_compute_ms": 32.404250000000005,
+      "rows_per_sec_warm": 18359034.04309563,
+      "rows_per_sec_e2e": 11410206.429651324,
+      "threads_scaling": {
+        "threads_1_ms": 160.84625,
+        "threads_n_ms": 32.681458,
+        "n_threads": 10,
+        "speedup_x": 4.921636299090451
+      },
       "e2e_ms_runs": [
-        146.625125,
-        152.017583,
-        146.845417
+        58.126042,
+        52.5845,
+        47.718459
       ],
       "warm_compute_ms_runs": [
-        47.359458,
-        47.328375,
-        49.276791
+        32.9085,
+        32.40425,
+        32.681458
       ],
       "estimates": {
-        "mean_asset_value": 1423.4441057971824,
+        "mean_asset_value": 1423.4441057971712,
         "median_asset_value": 479.61985484248316,
-        "mean_asset_vol": 0.362814733269577,
+        "mean_asset_vol": 0.362814733269576,
         "median_asset_vol": 0.364938329500738,
-        "mean_dd_q": 3.195661170861642,
-        "mean_dd_p": 3.340151093228113,
+        "mean_dd_q": 3.19566117086163,
+        "mean_dd_p": 3.340151093228135,
         "median_dd_p": 2.685691253136262,
-        "mean_edf_p": 0.110595200903579,
+        "mean_edf_p": 0.110595200903583,
         "debt_weighted_edf": 0.09789465586968427,
-        "mean_credit_spread_bps": 330.62419757488794,
+        "mean_credit_spread_bps": 330.6241975748969,
         "debt_weighted_spread_bps": 279.7706711558988,
-        "mean_lgd_q": 0.130240418578166,
+        "mean_lgd_q": 0.130240418578165,
         "debt_at_risk_dd_share": 0.243909442618237,
-        "max_newton_residual": 9.998026667570441e-14,
-        "mean_iterations": 2.815895
+        "max_newton_residual": 9.986154402246247e-14,
+        "mean_iterations": 2.815901666666667
       }
     },
     "stata_mm4": {
       "engine": "StataNow 19.5 SE",
       "stata_version": "19.5 SE",
-      "parity_ms": 704,
-      "scale_ms_median": 2302,
-      "scale_warm_ms_median": 1519,
+      "parity_ms": 631,
+      "scale_ms_median": 2340,
+      "scale_warm_ms_median": 1432,
       "scale_note": "Uncapped: full 600,000 rows in scale.csv (3 cold/warm e2e + 3 warm compute runs)",
       "parity_metrics": {
         "mean_asset_value": 763.3121461931775,
@@ -441,9 +449,9 @@
         "input": "benchmarks/data/parity.csv",
         "n_rows": 1000,
         "n_kmv_rows": 450,
-        "io_ms": 260.0000000000001,
-        "compute_ms": 443.9999999999999,
-        "elapsed_ms": 704,
+        "io_ms": 216,
+        "compute_ms": 415,
+        "elapsed_ms": 631,
         "max_residual": 9.999186451999398e-14,
         "summary": {
           "mean_asset_value": 763.3121461931775,
@@ -463,21 +471,21 @@
         "mode": "merton_2x2_vectorized",
         "runs": 3,
         "n_rows": 600000,
-        "cold_e2e_ms": 2393,
-        "median_e2e_ms": 2302,
-        "median_io_ms": 874,
-        "median_warm_compute_ms": 1519,
-        "rows_per_sec_warm": 394996.7083607636,
-        "rows_per_sec_e2e": 260642.91920069503,
+        "cold_e2e_ms": 2340,
+        "median_e2e_ms": 2340,
+        "median_io_ms": 871,
+        "median_warm_compute_ms": 1432,
+        "rows_per_sec_warm": 418994.41340782127,
+        "rows_per_sec_e2e": 256410.25641025644,
         "e2e_ms_runs": [
-          2393,
-          2295,
-          2302
+          2340,
+          2478,
+          2307
         ],
         "warm_compute_ms_runs": [
-          1519,
-          1585,
-          1495
+          1469,
+          1432,
+          1416
         ],
         "estimates": {
           "mean_asset_value": 1423.4441057971715,
@@ -499,7 +507,7 @@
       "edgar_real": {
         "input": "/Volumes/mm4ssd/rust-econ-fleet/real_data/corporate_debt_at_risk_real.csv",
         "n_rows": 17,
-        "elapsed_ms": 12,
+        "elapsed_ms": 8,
         "estimates": {
           "mean_implied_dd_p": 0.9281198463537649,
           "mean_implied_edf_p": 0.26196682687696443,
@@ -741,39 +749,46 @@
       "n_rows": 600000,
       "n_firms": 5000,
       "n_estimated": 600000,
-      "cold_e2e_ms": 202.46475,
-      "median_e2e_ms": 189.426708,
-      "median_io_ms": 123.967042,
-      "median_warm_compute_ms": 53.643792000000005,
-      "min_warm_compute_ms": 53.261584,
-      "rows_per_sec_warm": 11184891.627348043,
-      "rows_per_sec_e2e": 3167451.973034341,
+      "scale_ms_median": 81.770291,
+      "cold_e2e_ms": 85.049625,
+      "median_e2e_ms": 81.770291,
+      "median_io_ms": 27.089083,
+      "median_warm_compute_ms": 48.541458000000006,
+      "min_warm_compute_ms": 47.787625,
+      "rows_per_sec_warm": 12360568.1559874,
+      "rows_per_sec_e2e": 7337628.283602414,
+      "threads_scaling": {
+        "threads_1_ms": 209.879166,
+        "threads_n_ms": 48.541458000000006,
+        "n_threads": 10,
+        "speedup_x": 4.323709559774656
+      },
       "e2e_ms_runs": [
-        202.46475,
-        189.426708,
-        179.854125
+        85.049625,
+        81.770291,
+        72.811
       ],
       "warm_compute_ms_runs": [
-        53.643792,
-        53.261584,
-        63.49825
+        50.890584,
+        48.541458,
+        47.787625
       ],
       "estimates": {
-        "mean_asset_value": 1423.4441057971824,
+        "mean_asset_value": 1423.4441057971712,
         "median_asset_value": 479.61985484248316,
-        "mean_asset_vol": 0.362814733269577,
+        "mean_asset_vol": 0.362814733269576,
         "median_asset_vol": 0.364938329500738,
-        "mean_dd_q": 3.195661170861642,
-        "mean_dd_p": 3.340151093228113,
+        "mean_dd_q": 3.19566117086163,
+        "mean_dd_p": 3.340151093228135,
         "median_dd_p": 2.685691253136262,
-        "mean_edf_p": 0.110595200903579,
+        "mean_edf_p": 0.110595200903583,
         "debt_weighted_edf": 0.09789465586968427,
-        "mean_credit_spread_bps": 330.62419757488794,
+        "mean_credit_spread_bps": 330.6241975748969,
         "debt_weighted_spread_bps": 279.7706711558988,
-        "mean_lgd_q": 0.130240418578166,
+        "mean_lgd_q": 0.130240418578165,
         "debt_at_risk_dd_share": 0.243909442618237,
-        "max_newton_residual": 9.998026667570441e-14,
-        "mean_iterations": 2.815895
+        "max_newton_residual": 9.986154402246247e-14,
+        "mean_iterations": 2.815901666666667
       }
     },
     "rust_m4": {
@@ -785,53 +800,61 @@
       "n_rows": 600000,
       "n_firms": 5000,
       "n_estimated": 600000,
-      "cold_e2e_ms": 236.61362499999998,
-      "median_e2e_ms": 205.235083,
-      "median_io_ms": 123.317584,
-      "median_warm_compute_ms": 66.314125,
-      "min_warm_compute_ms": 61.349125,
-      "rows_per_sec_warm": 9047846.141376365,
-      "rows_per_sec_e2e": 2923476.781988584,
+      "scale_ms_median": 59.369084,
+      "cold_e2e_ms": 60.618041,
+      "median_e2e_ms": 59.369084,
+      "median_io_ms": 21.234959,
+      "median_warm_compute_ms": 41.263917,
+      "min_warm_compute_ms": 39.527041,
+      "rows_per_sec_warm": 14540548.828653375,
+      "rows_per_sec_e2e": 10106270.12537367,
+      "threads_scaling": {
+        "threads_1_ms": 183.05320799999998,
+        "threads_n_ms": 41.263917,
+        "n_threads": 10,
+        "speedup_x": 4.436156848609404
+      },
       "e2e_ms_runs": [
-        236.613625,
-        205.235083,
-        166.634917
+        60.618041,
+        59.369084,
+        58.889166
       ],
       "warm_compute_ms_runs": [
-        61.349125,
-        66.314125,
-        98.953709
+        39.527041,
+        41.263917,
+        43.696542
       ],
       "estimates": {
-        "mean_asset_value": 1423.4441057971824,
+        "mean_asset_value": 1423.4441057971712,
         "median_asset_value": 479.61985484248316,
-        "mean_asset_vol": 0.362814733269577,
+        "mean_asset_vol": 0.362814733269576,
         "median_asset_vol": 0.364938329500738,
-        "mean_dd_q": 3.195661170861642,
-        "mean_dd_p": 3.340151093228113,
+        "mean_dd_q": 3.19566117086163,
+        "mean_dd_p": 3.340151093228135,
         "median_dd_p": 2.685691253136262,
-        "mean_edf_p": 0.110595200903579,
+        "mean_edf_p": 0.110595200903583,
         "debt_weighted_edf": 0.09789465586968427,
-        "mean_credit_spread_bps": 330.62419757488794,
+        "mean_credit_spread_bps": 330.6241975748969,
         "debt_weighted_spread_bps": 279.7706711558988,
-        "mean_lgd_q": 0.130240418578166,
+        "mean_lgd_q": 0.130240418578165,
         "debt_at_risk_dd_share": 0.243909442618237,
-        "max_newton_residual": 9.998026667570441e-14,
-        "mean_iterations": 2.815895
+        "max_newton_residual": 9.986154402246247e-14,
+        "mean_iterations": 2.815901666666667
       }
     },
     "python_m4": {
       "engine": "python_numpy_scipy",
       "numpy_version": "2.6.0",
       "pandas_version": "3.1.2",
+      "scale_ms_median": 397.58416695985943,
       "parity": {
         "input": "/Volumes/m4ssd/rust-econ-fleet/repos/merton-rs/benchmarks/data/parity.csv",
         "n_rows": 1000,
         "n_kmv_rows": 450,
-        "io_ms": 0.9580419864505529,
-        "compute_ms": 1490.4500419506803,
-        "elapsed_ms": 1491.4088749792427,
-        "peak_rss_mb": 131824.0,
+        "io_ms": 0.9234159952029586,
+        "compute_ms": 1283.7999999755993,
+        "elapsed_ms": 1284.7242499701679,
+        "peak_rss_mb": 131776.0,
         "max_residual": 2.4144965493106305e-15,
         "summary": {
           "mean_asset_value": 763.3121461931759,
@@ -851,23 +874,23 @@
         "mode": "merton_2x2_vectorized",
         "runs": 3,
         "n_rows": 600000,
-        "cold_e2e_ms": 395.26212494820356,
-        "median_e2e_ms": 359.42712507676333,
-        "median_io_ms": 58.87970793992281,
-        "median_warm_compute_ms": 251.34025001898408,
-        "rows_per_sec_warm": 2387202.2087774687,
-        "rows_per_sec_e2e": 1669323.0926070402,
+        "cold_e2e_ms": 481.1510000145063,
+        "median_e2e_ms": 397.58416695985943,
+        "median_io_ms": 79.26416699774563,
+        "median_warm_compute_ms": 356.4682500436902,
+        "rows_per_sec_warm": 1683179.3572820625,
+        "rows_per_sec_e2e": 1509114.4212002202,
         "e2e_ms_runs": [
-          395.26212494820356,
-          311.94008293095976,
-          359.42712507676333
+          481.1510000145063,
+          397.58416695985943,
+          385.57137502357364
         ],
         "warm_compute_ms_runs": [
-          252.0298749441281,
-          241.5495830355212,
-          251.34025001898408
+          363.09745896141976,
+          337.290083989501,
+          356.4682500436902
         ],
-        "peak_rss_mb": 737680.0,
+        "peak_rss_mb": 732400.0,
         "estimates": {
           "mean_asset_value": 1423.4441057971717,
           "median_asset_value": 479.61985484248316,
@@ -888,7 +911,7 @@
       "edgar_real": {
         "input": "/Volumes/m4ssd/rust-econ-fleet/real_data/corporate_debt_at_risk_real.csv",
         "n_rows": 17,
-        "elapsed_ms": 2.8280840488150716,
+        "elapsed_ms": 5.866708001121879,
         "estimates": {
           "mean_implied_dd_p": 0.9281198463537648,
           "mean_implied_edf_p": 0.26196682687696443,
@@ -1120,7 +1143,7 @@
           }
         ]
       },
-      "peak_rss_mb": 737680.0
+      "peak_rss_mb": 732400.0
     },
     "rust_ms5": {
       "command": "bench",
@@ -1131,39 +1154,46 @@
       "n_rows": 600000,
       "n_firms": 5000,
       "n_estimated": 600000,
-      "cold_e2e_ms": 111.0615,
-      "median_e2e_ms": 111.791792,
-      "median_io_ms": 87.421792,
-      "median_warm_compute_ms": 30.38725,
-      "min_warm_compute_ms": 27.650709,
-      "rows_per_sec_warm": 19745123.365885362,
-      "rows_per_sec_e2e": 5367120.333843472,
+      "scale_ms_median": 28.984792,
+      "cold_e2e_ms": 30.907791,
+      "median_e2e_ms": 28.984792,
+      "median_io_ms": 9.136291,
+      "median_warm_compute_ms": 19.492167000000002,
+      "min_warm_compute_ms": 19.476332999999997,
+      "rows_per_sec_warm": 30781595.49936136,
+      "rows_per_sec_e2e": 20700510.805804644,
+      "threads_scaling": {
+        "threads_1_ms": 159.991583,
+        "threads_n_ms": 19.492167000000002,
+        "n_threads": 18,
+        "speedup_x": 8.207993652014164
+      },
       "e2e_ms_runs": [
-        111.0615,
-        111.791792,
-        117.134958
+        30.907791,
+        28.984792,
+        28.899625
       ],
       "warm_compute_ms_runs": [
-        30.38725,
-        31.216708,
-        27.650709
+        19.821041,
+        19.476333,
+        19.492167
       ],
       "estimates": {
-        "mean_asset_value": 1423.4441057971824,
+        "mean_asset_value": 1423.4441057971712,
         "median_asset_value": 479.61985484248316,
-        "mean_asset_vol": 0.362814733269577,
+        "mean_asset_vol": 0.362814733269576,
         "median_asset_vol": 0.364938329500738,
-        "mean_dd_q": 3.195661170861642,
-        "mean_dd_p": 3.340151093228113,
+        "mean_dd_q": 3.19566117086163,
+        "mean_dd_p": 3.340151093228135,
         "median_dd_p": 2.685691253136262,
-        "mean_edf_p": 0.110595200903579,
+        "mean_edf_p": 0.110595200903583,
         "debt_weighted_edf": 0.09789465586968427,
-        "mean_credit_spread_bps": 330.62419757488794,
+        "mean_credit_spread_bps": 330.6241975748969,
         "debt_weighted_spread_bps": 279.7706711558988,
-        "mean_lgd_q": 0.130240418578166,
+        "mean_lgd_q": 0.130240418578165,
         "debt_at_risk_dd_share": 0.243909442618237,
-        "max_newton_residual": 9.998026667570441e-14,
-        "mean_iterations": 2.815895
+        "max_newton_residual": 9.986154402246247e-14,
+        "mean_iterations": 2.815901666666667
       }
     }
   },

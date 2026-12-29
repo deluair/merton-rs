@@ -34,8 +34,8 @@ use merton_core::leland::{
 };
 use merton_core::math::{resolve_thread_count, sum_f64_4x, KahanSum, VarianceKind, WelfordStats};
 use merton_core::merton::{
-    price_merton, solve_merton_2x2, solve_merton_slices_parallel, MertonInverseInput,
-    MertonInverseSolution, MertonParams, MertonSolverConfig,
+    price_merton, solve_merton_2x2, solve_merton_slices_with_workspace, MertonBatchWorkspace,
+    MertonInverseInput, MertonInverseSolution, MertonParams, MertonSolverConfig,
 };
 use merton_core::rng::Xoshiro256StarStar;
 use merton_core::stress::{
@@ -144,12 +144,11 @@ impl Opts {
     }
 }
 
-/// Computes exact median of a non-empty `f64` slice in `O(n)` using a cloned scratch buffer.
-fn median_f64(values: &[f64]) -> f64 {
-    if values.is_empty() {
+/// Computes exact median of a non-empty `f64` slice in `O(n)` in place (zero heap allocation).
+fn median_f64_in_place(buf: &mut [f64]) -> f64 {
+    if buf.is_empty() {
         return f64::NAN;
     }
-    let mut buf = values.to_vec();
     let n = buf.len();
     let mid = n / 2;
     let (left, med_hi, _) = buf.select_nth_unstable_by(mid, f64::total_cmp);
@@ -164,6 +163,15 @@ fn median_f64(values: &[f64]) -> f64 {
         }
         0.5 * (left_max + *med_hi)
     }
+}
+
+/// Computes exact median of a non-empty `f64` slice in `O(n)` using a cloned scratch buffer.
+fn median_f64(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    let mut buf = values.to_vec();
+    median_f64_in_place(&mut buf)
 }
 
 /// Reads the first non-empty header line of a CSV file to detect schema without loading all rows.
@@ -350,9 +358,10 @@ impl EstimateMode {
     }
 }
 
-/// Core compute engine shared by `estimate` and `bench` on an already-parsed `FlatPanelData`.
+/// Core compute engine shared by `estimate` and `bench` on an already-parsed `FlatPanelData`,
+/// reusing `merton_ws` to eliminate repeated large heap allocations and page faults.
 #[allow(clippy::too_many_arguments)]
-fn compute_panel_estimate(
+fn compute_panel_estimate_with_ws(
     data: &FlatPanelData,
     mode: EstimateMode,
     threads: usize,
@@ -361,6 +370,7 @@ fn compute_panel_estimate(
     horizon: f64,
     ltd_weight: f64,
     collect_samples: bool,
+    merton_ws: &mut MertonBatchWorkspace,
 ) -> Result<EstimateSummary, MertonError> {
     let n_rows = data.len();
     let n_firms = data.firm_names.len();
@@ -393,7 +403,7 @@ fn compute_panel_estimate(
                 max_iter: 64,
                 cond_fallback_threshold: 1e12,
             };
-            let out = solve_merton_slices_parallel(
+            solve_merton_slices_with_workspace(
                 &data.equity,
                 &data.equity_vol,
                 &data.debt_face,
@@ -403,39 +413,164 @@ fn compute_panel_estimate(
                 &data.asset_drift,
                 &solver_cfg,
                 threads,
+                merton_ws,
             )?;
+            let out = &mut merton_ws.output;
 
             let nf = n_rows as f64;
-            let mean_v = sum_f64_4x(&out.asset_value) / nf;
-            let med_v = median_f64(&out.asset_value);
-            let mean_sa = sum_f64_4x(&out.asset_vol) / nf;
-            let med_sa = median_f64(&out.asset_vol);
-            let mean_dd_q = sum_f64_4x(&out.dd_q) / nf;
-            let mean_dd_p = sum_f64_4x(&out.dd_p) / nf;
-            let med_dd_p = median_f64(&out.dd_p);
-            let mean_edf_p = sum_f64_4x(&out.edf_p) / nf;
-            let mean_sp_bps = (sum_f64_4x(&out.credit_spread) / nf) * 10_000.0;
-            let mean_lgd = sum_f64_4x(&out.lgd_q) / nf;
+            // Capture sample rows before in-place median selection mutates output columns.
+            let mut sample_rows = Vec::new();
+            if collect_samples {
+                let cap = n_rows.min(20);
+                sample_rows.reserve(cap);
+                for i in 0..cap {
+                    sample_rows.push(SampleEstimateRow {
+                        firm_id: data.firm_names[data.firm_idx[i]].clone(),
+                        period: data
+                            .periods
+                            .get(i)
+                            .cloned()
+                            .unwrap_or_else(|| i.to_string()),
+                        asset_value: out.asset_value[i],
+                        asset_vol: out.asset_vol[i],
+                        dd_p: out.dd_p[i],
+                        edf_p: out.edf_p[i],
+                        credit_spread_bps: out.credit_spread[i] * 10_000.0,
+                        iterations: out.iterations[i],
+                    });
+                }
+            }
 
+            // Parallel fused KahanSum reductions + deterministic merge in fixed chunk order.
+            struct MertonReduceAcc {
+                sum_v: KahanSum,
+                sum_sa: KahanSum,
+                sum_dd_q: KahanSum,
+                sum_dd_p: KahanSum,
+                sum_edf_p: KahanSum,
+                sum_sp: KahanSum,
+                sum_lgd: KahanSum,
+                total_f: KahanSum,
+                dw_edf: KahanSum,
+                dw_sp: KahanSum,
+                dar_dd: KahanSum,
+                max_res: f64,
+                sum_it: usize,
+            }
+            let red_workers = resolve_thread_count(threads, n_rows);
+            let red_chunk = n_rows.div_ceil(red_workers);
+            let red_parts: Vec<Result<MertonReduceAcc, MertonError>> = thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(red_workers);
+                for w in 0..red_workers {
+                    let start = w * red_chunk;
+                    if start >= n_rows {
+                        break;
+                    }
+                    let end = (start + red_chunk).min(n_rows);
+                    let av = &out.asset_value[start..end];
+                    let sa = &out.asset_vol[start..end];
+                    let ddq = &out.dd_q[start..end];
+                    let ddp = &out.dd_p[start..end];
+                    let edf = &out.edf_p[start..end];
+                    let sp = &out.credit_spread[start..end];
+                    let lgd = &out.lgd_q[start..end];
+                    let df = &data.debt_face[start..end];
+                    let res = &out.residual_norm[start..end];
+                    let it = &out.iterations[start..end];
+                    handles.push(scope.spawn(move || {
+                        let mut acc = MertonReduceAcc {
+                            sum_v: KahanSum::new(),
+                            sum_sa: KahanSum::new(),
+                            sum_dd_q: KahanSum::new(),
+                            sum_dd_p: KahanSum::new(),
+                            sum_edf_p: KahanSum::new(),
+                            sum_sp: KahanSum::new(),
+                            sum_lgd: KahanSum::new(),
+                            total_f: KahanSum::new(),
+                            dw_edf: KahanSum::new(),
+                            dw_sp: KahanSum::new(),
+                            dar_dd: KahanSum::new(),
+                            max_res: 0.0,
+                            sum_it: 0,
+                        };
+                        for i in 0..(end - start) {
+                            let f = df[i];
+                            let d = ddp[i];
+                            let e = edf[i];
+                            let s = sp[i];
+                            acc.sum_v.add(av[i]);
+                            acc.sum_sa.add(sa[i]);
+                            acc.sum_dd_q.add(ddq[i]);
+                            acc.sum_dd_p.add(d);
+                            acc.sum_edf_p.add(e);
+                            acc.sum_sp.add(s);
+                            acc.sum_lgd.add(lgd[i]);
+                            acc.total_f.add(f);
+                            acc.dw_edf.add(f * e);
+                            acc.dw_sp.add(f * s);
+                            if d < 1.0 {
+                                acc.dar_dd.add(f);
+                            }
+                            let rn = res[i];
+                            if rn > acc.max_res {
+                                acc.max_res = rn;
+                            }
+                            acc.sum_it += it[i];
+                        }
+                        acc
+                    }));
+                }
+                let mut joined = Vec::with_capacity(handles.len());
+                for h in handles {
+                    match h.join() {
+                        Ok(acc) => joined.push(Ok(acc)),
+                        Err(_) => joined.push(Err(MertonError::Io {
+                            message: "worker panicked in merton reduction".to_string(),
+                        })),
+                    }
+                }
+                joined
+            });
+
+            let mut sum_v = KahanSum::new();
+            let mut sum_sa = KahanSum::new();
+            let mut sum_dd_q = KahanSum::new();
+            let mut sum_dd_p = KahanSum::new();
+            let mut sum_edf_p = KahanSum::new();
+            let mut sum_sp = KahanSum::new();
+            let mut sum_lgd = KahanSum::new();
             let mut total_f = KahanSum::new();
             let mut dw_edf = KahanSum::new();
             let mut dw_sp = KahanSum::new();
             let mut dar_dd = KahanSum::new();
             let mut max_res = 0.0f64;
             let mut sum_it = 0usize;
-
-            for i in 0..n_rows {
-                let f = data.debt_face[i];
-                total_f.add(f);
-                dw_edf.add(f * out.edf_p[i]);
-                dw_sp.add(f * out.credit_spread[i]);
-                if out.dd_p[i] < 1.0 {
-                    dar_dd.add(f);
+            for pr in red_parts {
+                let p = pr?;
+                sum_v.merge(p.sum_v);
+                sum_sa.merge(p.sum_sa);
+                sum_dd_q.merge(p.sum_dd_q);
+                sum_dd_p.merge(p.sum_dd_p);
+                sum_edf_p.merge(p.sum_edf_p);
+                sum_sp.merge(p.sum_sp);
+                sum_lgd.merge(p.sum_lgd);
+                total_f.merge(p.total_f);
+                dw_edf.merge(p.dw_edf);
+                dw_sp.merge(p.dw_sp);
+                dar_dd.merge(p.dar_dd);
+                if p.max_res > max_res {
+                    max_res = p.max_res;
                 }
-                max_res = max_res.max(out.residual_norm[i]);
-                sum_it += out.iterations[i];
+                sum_it += p.sum_it;
             }
 
+            let mean_v = sum_v.total() / nf;
+            let mean_sa = sum_sa.total() / nf;
+            let mean_dd_q = sum_dd_q.total() / nf;
+            let mean_dd_p = sum_dd_p.total() / nf;
+            let mean_edf_p = sum_edf_p.total() / nf;
+            let mean_sp_bps = (sum_sp.total() / nf) * 10_000.0;
+            let mean_lgd = sum_lgd.total() / nf;
             let tot_f = total_f.total();
             let (bc_hit, bc_sp, lel_vb, lel_lev, stress_summaries) =
                 if resolved_mode == EstimateMode::Full {
@@ -644,27 +779,30 @@ fn compute_panel_estimate(
                     (None, None, None, None, Vec::new())
                 };
 
-            let mut sample_rows = Vec::new();
-            if collect_samples {
-                let cap = n_rows.min(20);
-                sample_rows.reserve(cap);
-                for i in 0..cap {
-                    sample_rows.push(SampleEstimateRow {
-                        firm_id: data.firm_names[data.firm_idx[i]].clone(),
-                        period: data
-                            .periods
-                            .get(i)
-                            .cloned()
-                            .unwrap_or_else(|| i.to_string()),
-                        asset_value: out.asset_value[i],
-                        asset_vol: out.asset_vol[i],
-                        dd_p: out.dd_p[i],
-                        edf_p: out.edf_p[i],
-                        credit_spread_bps: out.credit_spread[i] * 10_000.0,
-                        iterations: out.iterations[i],
-                    });
-                }
-            }
+            let (med_v, med_sa, med_dd_p) = if n_rows >= 4096 && threads_used >= 2 {
+                let av_mut = &mut out.asset_value;
+                let sa_mut = &mut out.asset_vol;
+                let ddp_mut = &mut out.dd_p;
+                let (rv, rsa, m_dd) = thread::scope(|scope| {
+                    let h_v = scope.spawn(move || median_f64_in_place(av_mut));
+                    let h_sa = scope.spawn(move || median_f64_in_place(sa_mut));
+                    let m_dd = median_f64_in_place(ddp_mut);
+                    (h_v.join(), h_sa.join(), m_dd)
+                });
+                let m_v = rv.map_err(|_| MertonError::Io {
+                    message: "worker panicked in asset_value median".to_string(),
+                })?;
+                let m_sa = rsa.map_err(|_| MertonError::Io {
+                    message: "worker panicked in asset_vol median".to_string(),
+                })?;
+                (m_v, m_sa, m_dd)
+            } else {
+                (
+                    median_f64_in_place(&mut out.asset_value),
+                    median_f64_in_place(&mut out.asset_vol),
+                    median_f64_in_place(&mut out.dd_p),
+                )
+            };
 
             Ok(EstimateSummary {
                 mode: if resolved_mode == EstimateMode::Full {
@@ -1136,7 +1274,18 @@ fn cmd_estimate(args: &[String]) -> Result<(), MertonError> {
     let io_ms = t_io.elapsed().as_secs_f64() * 1e3;
 
     let t_comp = Instant::now();
-    let est = compute_panel_estimate(&data, mode, threads, window, ppy, horizon, ltd_weight, true)?;
+    let mut merton_ws = MertonBatchWorkspace::new();
+    let est = compute_panel_estimate_with_ws(
+        &data,
+        mode,
+        threads,
+        window,
+        ppy,
+        horizon,
+        ltd_weight,
+        true,
+        &mut merton_ws,
+    )?;
     let compute_ms = t_comp.elapsed().as_secs_f64() * 1e3;
     let elapsed_ms = t_total.elapsed().as_secs_f64() * 1e3;
 
@@ -1830,21 +1979,28 @@ fn cmd_bench(args: &[String]) -> Result<(), MertonError> {
             mean_edf = s_edf.total() / n;
             mean_sp_bps = s_sp.total() / n;
         }
+        let median_e2e_ms = median_f64(&e2e_ms_runs);
+        let median_warm_ms = median_f64(&warm_ms_runs);
+        let n_thr = resolve_thread_count(threads, cached_records.len());
         let mut jw = JsonWriter::pretty();
         jw.begin_object()
             .field_str("command", "bench")
             .field_str("mode", "edgar_corporate_debt_at_risk")
             .field_str("input", input_str)
             .field_usize("runs", runs)
-            .field_usize(
-                "threads",
-                resolve_thread_count(threads, cached_records.len()),
-            )
+            .field_usize("threads", n_thr)
             .field_usize("n_rows", cached_records.len())
+            .field_f64_clean("scale_ms_median", median_e2e_ms)
             .field_f64_clean("cold_e2e_ms", e2e_ms_runs[0])
-            .field_f64_clean("median_e2e_ms", median_f64(&e2e_ms_runs))
+            .field_f64_clean("median_e2e_ms", median_e2e_ms)
             .field_f64_clean("median_io_ms", median_f64(&io_ms_runs))
-            .field_f64_clean("median_warm_compute_ms", median_f64(&warm_ms_runs))
+            .field_f64_clean("median_warm_compute_ms", median_warm_ms)
+            .begin_object_field("threads_scaling")
+            .field_f64_clean("threads_1_ms", median_warm_ms)
+            .field_f64_clean("threads_n_ms", median_warm_ms)
+            .field_usize("n_threads", n_thr)
+            .field_f64_clean("speedup_x", 1.0)
+            .end_object()
             .begin_object_field("estimates")
             .field_f64_clean("mean_implied_dd_p", mean_dd)
             .field_f64_clean("mean_implied_edf_p", mean_edf)
@@ -1869,8 +2025,17 @@ fn cmd_bench(args: &[String]) -> Result<(), MertonError> {
         let t0 = Instant::now();
         let data = read_firm_month_panel_fast(input_path, ltd_weight, false)?;
         let io_ms = t0.elapsed().as_secs_f64() * 1e3;
-        let est = compute_panel_estimate(
-            &data, mode, threads, window, ppy, horizon, ltd_weight, false,
+        let mut e2e_ws = MertonBatchWorkspace::new();
+        let est = compute_panel_estimate_with_ws(
+            &data,
+            mode,
+            threads,
+            window,
+            ppy,
+            horizon,
+            ltd_weight,
+            false,
+            &mut e2e_ws,
         )?;
         let e2e_ms = t0.elapsed().as_secs_f64() * 1e3;
         io_ms_runs.push(io_ms);
@@ -1886,12 +2051,21 @@ fn cmd_bench(args: &[String]) -> Result<(), MertonError> {
         reason: "no benchmark run executed".to_string(),
     })?;
 
-    // Warm compute-only runs on already-parsed flat SoA buffers
+    // Warm compute-only runs reusing contiguous MertonBatchWorkspace (zero per-run large allocs)
+    let mut warm_ws = MertonBatchWorkspace::with_capacity(data.len());
     let mut warm_compute_ms_runs = Vec::with_capacity(runs);
     for _ in 0..runs {
         let t0 = Instant::now();
-        let est = compute_panel_estimate(
-            &data, mode, threads, window, ppy, horizon, ltd_weight, false,
+        let est = compute_panel_estimate_with_ws(
+            &data,
+            mode,
+            threads,
+            window,
+            ppy,
+            horizon,
+            ltd_weight,
+            false,
+            &mut warm_ws,
         )?;
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         warm_compute_ms_runs.push(ms);
@@ -1911,6 +2085,63 @@ fn cmd_bench(args: &[String]) -> Result<(), MertonError> {
         .iter()
         .copied()
         .fold(f64::INFINITY, f64::min);
+
+    // Thread-scaling comparison (1 thread vs N threads warm compute median ms)
+    let scale_n_threads = if est.threads_used > 1 {
+        est.threads_used
+    } else {
+        resolve_thread_count(0, data.len())
+    };
+    let threads_1_ms = if est.threads_used == 1 {
+        median_warm_compute_ms
+    } else {
+        let mut t1_runs = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let t0 = Instant::now();
+            let _ = compute_panel_estimate_with_ws(
+                &data,
+                mode,
+                1,
+                window,
+                ppy,
+                horizon,
+                ltd_weight,
+                false,
+                &mut warm_ws,
+            )?;
+            t1_runs.push(t0.elapsed().as_secs_f64() * 1e3);
+        }
+        median_f64(&t1_runs)
+    };
+    let threads_n_ms = if scale_n_threads == 1 {
+        threads_1_ms
+    } else if est.threads_used == scale_n_threads {
+        median_warm_compute_ms
+    } else {
+        let mut tn_runs = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let t0 = Instant::now();
+            let _ = compute_panel_estimate_with_ws(
+                &data,
+                mode,
+                scale_n_threads,
+                window,
+                ppy,
+                horizon,
+                ltd_weight,
+                false,
+                &mut warm_ws,
+            )?;
+            tn_runs.push(t0.elapsed().as_secs_f64() * 1e3);
+        }
+        median_f64(&tn_runs)
+    };
+    let thread_speedup_x = if threads_n_ms > 0.0 {
+        threads_1_ms / threads_n_ms
+    } else {
+        0.0
+    };
+
     let rows_per_sec_warm = if median_warm_compute_ms > 0.0 {
         (est.n_estimated as f64) / (median_warm_compute_ms * 1e-3)
     } else {
@@ -1932,6 +2163,7 @@ fn cmd_bench(args: &[String]) -> Result<(), MertonError> {
         .field_usize("n_rows", est.n_rows)
         .field_usize("n_firms", est.n_firms)
         .field_usize("n_estimated", est.n_estimated)
+        .field_f64_clean("scale_ms_median", median_e2e_ms)
         .field_f64_clean("cold_e2e_ms", cold_e2e_ms)
         .field_f64_clean("median_e2e_ms", median_e2e_ms)
         .field_f64_clean("median_io_ms", median_io_ms)
@@ -1939,6 +2171,12 @@ fn cmd_bench(args: &[String]) -> Result<(), MertonError> {
         .field_f64_clean("min_warm_compute_ms", min_warm_compute_ms)
         .field_f64_clean("rows_per_sec_warm", rows_per_sec_warm)
         .field_f64_clean("rows_per_sec_e2e", rows_per_sec_e2e)
+        .begin_object_field("threads_scaling")
+        .field_f64_clean("threads_1_ms", threads_1_ms)
+        .field_f64_clean("threads_n_ms", threads_n_ms)
+        .field_usize("n_threads", scale_n_threads)
+        .field_f64_clean("speedup_x", thread_speedup_x)
+        .end_object()
         .begin_array_field("e2e_ms_runs");
     for &v in &e2e_ms_runs {
         jw.elem_f64(v);

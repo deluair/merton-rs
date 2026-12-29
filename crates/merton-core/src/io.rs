@@ -8,8 +8,10 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
+use std::thread;
 
 use crate::error::{require_non_negative, MertonError, Result};
+use crate::math::resolve_thread_count;
 
 /// In-memory tabular representation of a parsed CSV file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -759,61 +761,617 @@ impl FlatPanelData {
     }
 }
 
-/// Records `(start, end)` byte spans of comma-separated fields in an unquoted line without allocations.
+/// Exact powers of ten `10^0..=10^22` (all exactly representable in IEEE-754 `f64`).
+const POW10_EXACT: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
 #[inline]
-fn split_unquoted_spans(line: &str, out: &mut Vec<(usize, usize)>) {
+fn trim_ascii_bytes(mut s: &[u8]) -> &[u8] {
+    while let Some((&b, rest)) = s.split_first() {
+        if b.is_ascii_whitespace() {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&b, rest)) = s.split_last() {
+        if b.is_ascii_whitespace() {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+/// Bit-exact IEEE-754 `f64` decimal parser using Clinger's theorem (1990) for fast-path
+/// decimals (`<= 15` digits, `<= 22` fractional places), falling back to `str::parse::<f64>()`
+/// for scientific notation or wider literals.
+#[inline]
+fn parse_f64_bytes_fast(raw: &[u8], line: usize, col: &str) -> Result<f64> {
+    let s = trim_ascii_bytes(raw);
+    if !s.is_empty() {
+        let mut idx = 0usize;
+        let neg = match s[0] {
+            b'-' => {
+                idx = 1;
+                true
+            }
+            b'+' => {
+                idx = 1;
+                false
+            }
+            _ => false,
+        };
+        let mut mant: u64 = 0;
+        let mut digits = 0usize;
+        let mut seen_dot = false;
+        let mut frac = 0usize;
+        let mut ok = true;
+        for &b in &s[idx..] {
+            if b.is_ascii_digit() {
+                if digits < 15 {
+                    mant = mant * 10 + u64::from(b - b'0');
+                    digits += 1;
+                    if seen_dot {
+                        frac += 1;
+                    }
+                } else {
+                    ok = false;
+                    break;
+                }
+            } else if b == b'.' && !seen_dot {
+                seen_dot = true;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && digits > 0 && frac < POW10_EXACT.len() {
+            let abs_val = (mant as f64) / POW10_EXACT[frac];
+            return Ok(if neg { -abs_val } else { abs_val });
+        }
+    }
+
+    let text = std::str::from_utf8(raw).map_err(|_| MertonError::CsvParse {
+        line,
+        message: format!("invalid UTF-8 in column `{col}`"),
+    })?;
+    parse_f64_cell(text, line, col)
+}
+
+/// Scans an unquoted line in a single byte pass, returning `false` if a quote byte is seen.
+#[inline]
+fn split_unquoted_bytes(line: &[u8], out: &mut Vec<(usize, usize)>) -> bool {
     out.clear();
-    let bytes = line.as_bytes();
     let mut start = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
+    for (i, &b) in line.iter().enumerate() {
         if b == b',' {
             out.push((start, i));
             start = i + 1;
+        } else if b == b'"' {
+            return false;
         }
     }
-    out.push((start, bytes.len()));
+    out.push((start, line.len()));
+    true
 }
 
-/// Reads a CSV structural credit panel directly into contiguous [`FlatPanelData`] buffers
-/// using a reusable line buffer (zero per-cell heap allocations on standard unquoted CSV rows).
-pub fn read_firm_month_panel_fast(
-    path: &Path,
+#[derive(Clone, Copy)]
+struct PanelColIndices {
+    n_cols: usize,
+    firm: Option<usize>,
+    period: Option<usize>,
+    equity: Option<usize>,
+    eq_vol: Option<usize>,
+    debt_face: Option<usize>,
+    std_debt: Option<usize>,
+    ltd_debt: Option<usize>,
+    r: Option<usize>,
+    delta: Option<usize>,
+    t: Option<usize>,
+    v: Option<usize>,
+    sa: Option<usize>,
+    drift: Option<usize>,
+    barrier: Option<usize>,
+    barrier_ratio: Option<usize>,
+    gamma: Option<usize>,
+    coupon: Option<usize>,
+    principal: Option<usize>,
+    tax: Option<usize>,
+    alpha: Option<usize>,
+    ret: Option<usize>,
+}
+
+fn parse_panel_chunk(
+    chunk: &[u8],
+    start_line: usize,
+    start_row_idx: usize,
+    cols: PanelColIndices,
     ltd_weight: f64,
     retain_periods: bool,
 ) -> Result<FlatPanelData> {
-    require_non_negative("ltd_weight", ltd_weight)?;
-    let file = File::open(path)?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
-    let mut line_buf = String::with_capacity(256);
+    let mut data = FlatPanelData::default();
+    if chunk.is_empty() {
+        return Ok(data);
+    }
 
-    // Read header line (skipping leading blank lines)
-    let mut line_num = 0usize;
-    let headers: Vec<String> = loop {
-        line_buf.clear();
-        let n = reader.read_line(&mut line_buf)?;
-        if n == 0 {
-            return Err(MertonError::CsvParse {
-                line: 1,
-                message: "CSV input contains no header row".to_string(),
-            });
-        }
+    // Estimate row count from the first non-empty line to avoid repeated Vec doublings.
+    let first_nl = chunk
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(chunk.len());
+    let est_rows = chunk.len() / first_nl.max(24) + 16;
+    data.firm_idx.reserve(est_rows);
+    data.short_term_debt.reserve(est_rows);
+    data.long_term_debt.reserve(est_rows);
+    data.debt_face.reserve(est_rows);
+    data.equity_vol.reserve(est_rows);
+    data.risk_free_rate.reserve(est_rows);
+    data.payout_yield.reserve(est_rows);
+    data.maturity.reserve(est_rows);
+    if retain_periods {
+        data.periods.reserve(est_rows);
+    }
+    if cols.equity.is_some() {
+        data.equity.reserve(est_rows);
+    }
+    if cols.v.is_some() {
+        data.asset_value.reserve(est_rows);
+    }
+    if cols.sa.is_some() {
+        data.asset_vol.reserve(est_rows);
+    }
+    if cols.drift.is_some() {
+        data.asset_drift.reserve(est_rows);
+    }
+    if cols.barrier.is_some() || cols.barrier_ratio.is_some() {
+        data.barrier.reserve(est_rows);
+    }
+    if cols.gamma.is_some() {
+        data.barrier_growth.reserve(est_rows);
+    }
+    if cols.coupon.is_some() {
+        data.coupon.reserve(est_rows);
+    }
+    if cols.principal.is_some() {
+        data.principal.reserve(est_rows);
+    }
+    if cols.tax.is_some() {
+        data.tax_rate.reserve(est_rows);
+    }
+    if cols.alpha.is_some() {
+        data.bankruptcy_cost.reserve(est_rows);
+    }
+    if cols.ret.is_some() {
+        data.trailing_equity_return.reserve(est_rows);
+    }
+
+    let mut firm_lookup: HashMap<&[u8], usize> = HashMap::new();
+    let mut saw_quoted_firm = false;
+    let mut last_firm_bytes: &[u8] = &[];
+    let mut last_firm_id = 0usize;
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(cols.n_cols);
+    let mut owned_fields: Vec<String> = Vec::new();
+    let mut line_num = start_line;
+    let mut row_idx = start_row_idx;
+
+    for raw_line in chunk.split(|&b| b == b'\n') {
         line_num += 1;
-        let trimmed = line_buf
-            .trim_end_matches(&['\r', '\n'][..])
-            .trim_start_matches('\u{feff}');
-        if trimmed.trim().is_empty() {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if trim_ascii_bytes(line).is_empty() {
             continue;
         }
-        let parsed = parse_csv_line(trimmed, line_num, ',')?;
-        if parsed.is_empty() {
+
+        let is_unquoted = split_unquoted_bytes(line, &mut spans);
+        let field_count = if is_unquoted {
+            spans.len()
+        } else {
+            let text = std::str::from_utf8(line).map_err(|_| MertonError::CsvParse {
+                line: line_num,
+                message: "invalid UTF-8 in quoted CSV row".to_string(),
+            })?;
+            owned_fields = parse_csv_line(text, line_num, ',')?;
+            owned_fields.len()
+        };
+
+        if field_count != cols.n_cols {
             return Err(MertonError::CsvParse {
                 line: line_num,
-                message: "empty CSV header".to_string(),
+                message: format!("expected {} columns, got {field_count}", cols.n_cols),
             });
         }
-        break parsed.into_iter().map(|s| s.trim().to_string()).collect();
-    };
 
+        let field_bytes = |col: usize| -> &[u8] {
+            if is_unquoted {
+                let (a, b) = spans[col];
+                &line[a..b]
+            } else {
+                owned_fields[col].as_bytes()
+            }
+        };
+
+        // Zero-allocation single-entry cache for firm-sorted unquoted panels.
+        let f_idx = if let Some(c) = cols.firm {
+            if is_unquoted {
+                let (a, b) = spans[c];
+                let name = trim_ascii_bytes(&line[a..b]);
+                if !last_firm_bytes.is_empty() && name == last_firm_bytes {
+                    last_firm_id
+                } else if let Some(&id) = firm_lookup.get(name) {
+                    last_firm_bytes = name;
+                    last_firm_id = id;
+                    id
+                } else {
+                    let name_str =
+                        std::str::from_utf8(name).map_err(|_| MertonError::CsvParse {
+                            line: line_num,
+                            message: "invalid UTF-8 in column `firm_id`".to_string(),
+                        })?;
+                    let id = if saw_quoted_firm {
+                        if let Some(existing) = data.firm_names.iter().position(|n| n == name_str) {
+                            existing
+                        } else {
+                            let new_id = data.firm_names.len();
+                            data.firm_names.push(name_str.to_string());
+                            new_id
+                        }
+                    } else {
+                        let new_id = data.firm_names.len();
+                        data.firm_names.push(name_str.to_string());
+                        new_id
+                    };
+                    firm_lookup.insert(name, id);
+                    last_firm_bytes = name;
+                    last_firm_id = id;
+                    id
+                }
+            } else {
+                saw_quoted_firm = true;
+                let name = owned_fields[c].trim();
+                if let Some(id) = data.firm_names.iter().position(|existing| existing == name) {
+                    id
+                } else {
+                    let id = data.firm_names.len();
+                    data.firm_names.push(name.to_string());
+                    id
+                }
+            }
+        } else {
+            let id = data.firm_names.len();
+            data.firm_names.push(format!("ROW_{row_idx}"));
+            id
+        };
+        data.firm_idx.push(f_idx);
+
+        if retain_periods {
+            if let Some(c) = cols.period {
+                let pb = trim_ascii_bytes(field_bytes(c));
+                let ps = std::str::from_utf8(pb).map_err(|_| MertonError::CsvParse {
+                    line: line_num,
+                    message: "invalid UTF-8 in column `period`".to_string(),
+                })?;
+                data.periods.push(ps.to_string());
+            } else {
+                data.periods.push(row_idx.to_string());
+            }
+        }
+
+        let (std_val, ltd_val, f_val) = if let Some(c) = cols.debt_face {
+            let f = parse_f64_bytes_fast(field_bytes(c), line_num, "debt_face")?;
+            let s = match cols.std_debt {
+                Some(sc) if !trim_ascii_bytes(field_bytes(sc)).is_empty() => {
+                    parse_f64_bytes_fast(field_bytes(sc), line_num, "short_term_debt")?
+                }
+                _ => f,
+            };
+            let l = match cols.ltd_debt {
+                Some(lc) if !trim_ascii_bytes(field_bytes(lc)).is_empty() => {
+                    parse_f64_bytes_fast(field_bytes(lc), line_num, "long_term_debt")?
+                }
+                _ => 0.0,
+            };
+            (s, l, f)
+        } else {
+            let sc = cols.std_debt.unwrap_or(0);
+            let lc = cols.ltd_debt.unwrap_or(0);
+            let s = parse_f64_bytes_fast(field_bytes(sc), line_num, "short_term_debt")?;
+            let l = parse_f64_bytes_fast(field_bytes(lc), line_num, "long_term_debt")?;
+            (s, l, s + ltd_weight * l)
+        };
+        data.short_term_debt.push(std_val);
+        data.long_term_debt.push(ltd_val);
+        data.debt_face.push(f_val);
+
+        if let Some(c) = cols.equity {
+            data.equity
+                .push(parse_f64_bytes_fast(field_bytes(c), line_num, "equity")?);
+        }
+
+        let eqv = match cols.eq_vol {
+            Some(c) if !trim_ascii_bytes(field_bytes(c)).is_empty() => {
+                let v = parse_f64_bytes_fast(field_bytes(c), line_num, "equity_vol")?;
+                data.equity_vol_present_count += 1;
+                v
+            }
+            _ => f64::NAN,
+        };
+        data.equity_vol.push(eqv);
+
+        let r_val = match cols.r {
+            Some(c) if !trim_ascii_bytes(field_bytes(c)).is_empty() => {
+                parse_f64_bytes_fast(field_bytes(c), line_num, "risk_free_rate")?
+            }
+            _ => 0.04,
+        };
+        data.risk_free_rate.push(r_val);
+
+        let d_val = match cols.delta {
+            Some(c) if !trim_ascii_bytes(field_bytes(c)).is_empty() => {
+                parse_f64_bytes_fast(field_bytes(c), line_num, "payout_yield")?
+            }
+            _ => 0.0,
+        };
+        data.payout_yield.push(d_val);
+
+        let t_val = match cols.t {
+            Some(c) if !trim_ascii_bytes(field_bytes(c)).is_empty() => {
+                parse_f64_bytes_fast(field_bytes(c), line_num, "maturity")?
+            }
+            _ => 1.0,
+        };
+        data.maturity.push(t_val);
+
+        if let Some(c) = cols.v {
+            data.asset_value.push(parse_f64_bytes_fast(
+                field_bytes(c),
+                line_num,
+                "asset_value",
+            )?);
+        }
+        if let Some(c) = cols.sa {
+            data.asset_vol
+                .push(parse_f64_bytes_fast(field_bytes(c), line_num, "asset_vol")?);
+        }
+        if let Some(c) = cols.drift {
+            let fb = field_bytes(c);
+            let v = if trim_ascii_bytes(fb).is_empty() {
+                r_val
+            } else {
+                parse_f64_bytes_fast(fb, line_num, "asset_drift")?
+            };
+            data.asset_drift.push(v);
+        }
+        if let Some(c) = cols.barrier {
+            data.barrier
+                .push(parse_f64_bytes_fast(field_bytes(c), line_num, "barrier")?);
+        } else if let Some(c) = cols.barrier_ratio {
+            let ratio = parse_f64_bytes_fast(field_bytes(c), line_num, "barrier_to_face")?;
+            data.barrier.push(ratio * f_val);
+        }
+        if let Some(c) = cols.gamma {
+            data.barrier_growth.push(parse_f64_bytes_fast(
+                field_bytes(c),
+                line_num,
+                "barrier_growth",
+            )?);
+        }
+        if let Some(c) = cols.coupon {
+            data.coupon
+                .push(parse_f64_bytes_fast(field_bytes(c), line_num, "coupon")?);
+        }
+        if let Some(c) = cols.principal {
+            data.principal
+                .push(parse_f64_bytes_fast(field_bytes(c), line_num, "principal")?);
+        }
+        if let Some(c) = cols.tax {
+            data.tax_rate
+                .push(parse_f64_bytes_fast(field_bytes(c), line_num, "tax_rate")?);
+        }
+        if let Some(c) = cols.alpha {
+            data.bankruptcy_cost.push(parse_f64_bytes_fast(
+                field_bytes(c),
+                line_num,
+                "bankruptcy_cost",
+            )?);
+        }
+        if let Some(c) = cols.ret {
+            data.trailing_equity_return.push(parse_f64_bytes_fast(
+                field_bytes(c),
+                line_num,
+                "trailing_equity_return",
+            )?);
+        }
+
+        row_idx += 1;
+    }
+
+    Ok(data)
+}
+
+/// Locates the byte offset immediately after the first `b'\n'` at or after `from` (or `file_len` at EOF).
+#[cfg(unix)]
+fn find_next_line_start(file: &File, from: usize, file_len: usize) -> Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let mut off = from;
+    let mut scratch = [0u8; 4096];
+    while off < file_len {
+        let to_read = (file_len - off).min(scratch.len());
+        let n = file.read_at(&mut scratch[..to_read], off as u64)?;
+        if n == 0 {
+            break;
+        }
+        if let Some(pos) = scratch[..n].iter().position(|&b| b == b'\n') {
+            return Ok(off + pos + 1);
+        }
+        off += n;
+    }
+    Ok(file_len)
+}
+
+/// Copies one column across all chunks into `dst` (pre-reserved to `total_rows`).
+#[inline]
+fn merge_f64_column(
+    dst: &mut Vec<f64>,
+    chunks: &[FlatPanelData],
+    get: impl Fn(&FlatPanelData) -> &[f64],
+) {
+    let total: usize = chunks.iter().map(|c| get(c).len()).sum();
+    if total == 0 {
+        return;
+    }
+    dst.reserve(total);
+    for c in chunks {
+        let src = get(c);
+        if !src.is_empty() {
+            dst.extend_from_slice(src);
+        }
+    }
+}
+
+/// Merges parsed chunks into a single contiguous [`FlatPanelData`] in deterministic row order,
+/// copying numeric columns concurrently via `std::thread::scope`.
+fn merge_panel_chunks(
+    chunks: Vec<FlatPanelData>,
+    cols: PanelColIndices,
+    retain_periods: bool,
+) -> FlatPanelData {
+    let total_rows: usize = chunks.iter().map(FlatPanelData::len).sum();
+    let mut merged = FlatPanelData::default();
+    let mut global_firm_map: HashMap<String, usize> = HashMap::new();
+    let mut local_to_global: Vec<usize> = Vec::new();
+    let mut unnamed_row_counter = 0usize;
+
+    merged.firm_idx.reserve(total_rows);
+    if retain_periods {
+        merged.periods.reserve(total_rows);
+    }
+
+    // Build global firm mapping and copy non-Copy metadata while copying numeric columns in parallel.
+    let chunks_ref = &chunks;
+    let mut short_term_debt = Vec::new();
+    let mut long_term_debt = Vec::new();
+    let mut debt_face = Vec::new();
+    let mut equity = Vec::new();
+    let mut equity_vol = Vec::new();
+    let mut risk_free_rate = Vec::new();
+    let mut payout_yield = Vec::new();
+    let mut maturity = Vec::new();
+    let mut asset_value = Vec::new();
+    let mut asset_vol = Vec::new();
+    let mut asset_drift = Vec::new();
+    let mut barrier = Vec::new();
+    let mut barrier_growth = Vec::new();
+    let mut coupon = Vec::new();
+    let mut principal = Vec::new();
+    let mut tax_rate = Vec::new();
+    let mut bankruptcy_cost = Vec::new();
+    let mut trailing_equity_return = Vec::new();
+
+    thread::scope(|scope| {
+        scope.spawn(|| merge_f64_column(&mut short_term_debt, chunks_ref, |c| &c.short_term_debt));
+        scope.spawn(|| merge_f64_column(&mut long_term_debt, chunks_ref, |c| &c.long_term_debt));
+        scope.spawn(|| merge_f64_column(&mut debt_face, chunks_ref, |c| &c.debt_face));
+        scope.spawn(|| merge_f64_column(&mut equity, chunks_ref, |c| &c.equity));
+        scope.spawn(|| merge_f64_column(&mut equity_vol, chunks_ref, |c| &c.equity_vol));
+        scope.spawn(|| merge_f64_column(&mut risk_free_rate, chunks_ref, |c| &c.risk_free_rate));
+        scope.spawn(|| merge_f64_column(&mut payout_yield, chunks_ref, |c| &c.payout_yield));
+        scope.spawn(|| merge_f64_column(&mut maturity, chunks_ref, |c| &c.maturity));
+        if cols.v.is_some() {
+            scope.spawn(|| merge_f64_column(&mut asset_value, chunks_ref, |c| &c.asset_value));
+        }
+        if cols.sa.is_some() {
+            scope.spawn(|| merge_f64_column(&mut asset_vol, chunks_ref, |c| &c.asset_vol));
+        }
+        if cols.drift.is_some() {
+            scope.spawn(|| merge_f64_column(&mut asset_drift, chunks_ref, |c| &c.asset_drift));
+        }
+        if cols.barrier.is_some() || cols.barrier_ratio.is_some() {
+            scope.spawn(|| merge_f64_column(&mut barrier, chunks_ref, |c| &c.barrier));
+        }
+        if cols.gamma.is_some() {
+            scope
+                .spawn(|| merge_f64_column(&mut barrier_growth, chunks_ref, |c| &c.barrier_growth));
+        }
+        if cols.coupon.is_some() {
+            scope.spawn(|| merge_f64_column(&mut coupon, chunks_ref, |c| &c.coupon));
+        }
+        if cols.principal.is_some() {
+            scope.spawn(|| merge_f64_column(&mut principal, chunks_ref, |c| &c.principal));
+        }
+        if cols.tax.is_some() {
+            scope.spawn(|| merge_f64_column(&mut tax_rate, chunks_ref, |c| &c.tax_rate));
+        }
+        if cols.alpha.is_some() {
+            scope.spawn(|| {
+                merge_f64_column(&mut bankruptcy_cost, chunks_ref, |c| &c.bankruptcy_cost)
+            });
+        }
+        if cols.ret.is_some() {
+            scope.spawn(|| {
+                merge_f64_column(&mut trailing_equity_return, chunks_ref, |c| {
+                    &c.trailing_equity_return
+                })
+            });
+        }
+
+        for chunk in chunks_ref {
+            merged.equity_vol_present_count += chunk.equity_vol_present_count;
+            if cols.firm.is_some() {
+                local_to_global.clear();
+                local_to_global.reserve(chunk.firm_names.len());
+                for nm in &chunk.firm_names {
+                    if let Some(&gid) = global_firm_map.get(nm.as_str()) {
+                        local_to_global.push(gid);
+                    } else {
+                        let gid = merged.firm_names.len();
+                        merged.firm_names.push(nm.clone());
+                        global_firm_map.insert(nm.clone(), gid);
+                        local_to_global.push(gid);
+                    }
+                }
+                for &li in &chunk.firm_idx {
+                    merged.firm_idx.push(local_to_global[li]);
+                }
+            } else {
+                for _ in 0..chunk.len() {
+                    let gid = merged.firm_names.len();
+                    merged.firm_names.push(format!("ROW_{unnamed_row_counter}"));
+                    merged.firm_idx.push(gid);
+                    unnamed_row_counter += 1;
+                }
+            }
+            if retain_periods {
+                merged.periods.extend(chunk.periods.iter().cloned());
+            }
+        }
+    });
+
+    merged.short_term_debt = short_term_debt;
+    merged.long_term_debt = long_term_debt;
+    merged.debt_face = debt_face;
+    merged.equity = equity;
+    merged.equity_vol = equity_vol;
+    merged.risk_free_rate = risk_free_rate;
+    merged.payout_yield = payout_yield;
+    merged.maturity = maturity;
+    merged.asset_value = asset_value;
+    merged.asset_vol = asset_vol;
+    merged.asset_drift = asset_drift;
+    merged.barrier = barrier;
+    merged.barrier_growth = barrier_growth;
+    merged.coupon = coupon;
+    merged.principal = principal;
+    merged.tax_rate = tax_rate;
+    merged.bankruptcy_cost = bankruptcy_cost;
+    merged.trailing_equity_return = trailing_equity_return;
+    merged
+}
+
+/// Resolves column indices from a parsed CSV header vector.
+fn resolve_panel_col_indices(headers: &[String]) -> Result<PanelColIndices> {
     let n_cols = headers.len();
     let mut col_map: HashMap<&str, usize> = HashMap::with_capacity(n_cols);
     for (i, h) in headers.iter().enumerate() {
@@ -829,29 +1387,32 @@ pub fn read_firm_month_panel_fast(
         None
     };
 
-    let idx_firm = find_any(&["firm_id", "firm", "cik", "ticker", "id"]);
-    let idx_period = find_any(&["period", "date", "month", "year"]);
-    let idx_equity = find_any(&["equity", "equity_value", "market_cap", "E"]);
-    let idx_eq_vol = find_any(&["equity_vol", "sigma_e", "sigma_E"]);
-    let idx_debt_face = find_any(&["debt_face", "default_point", "debt", "F"]);
-    let idx_std = find_any(&["short_term_debt", "std", "dlc"]);
-    let idx_ltd = find_any(&["long_term_debt", "ltd", "dltt"]);
-    let idx_r = find_any(&["risk_free_rate", "r", "rf"]);
-    let idx_delta = find_any(&["payout_yield", "delta", "dividend_yield"]);
-    let idx_t = find_any(&["maturity", "horizon", "T"]);
-    let idx_v = find_any(&["asset_value", "V"]);
-    let idx_sa = find_any(&["asset_vol", "sigma_a", "sigma_A"]);
-    let idx_drift = find_any(&["asset_drift", "mu_a", "mu_A", "mu"]);
-    let idx_barrier = find_any(&["barrier", "K"]);
-    let idx_barrier_ratio = find_any(&["barrier_to_face", "barrier_ratio"]);
-    let idx_gamma = find_any(&["barrier_growth", "gamma"]);
-    let idx_coupon = find_any(&["coupon", "C"]);
-    let idx_principal = find_any(&["principal", "P"]);
-    let idx_tax = find_any(&["tax_rate", "tau"]);
-    let idx_alpha = find_any(&["bankruptcy_cost", "alpha"]);
-    let idx_ret = find_any(&["trailing_equity_return", "equity_return"]);
+    let cols = PanelColIndices {
+        n_cols,
+        firm: find_any(&["firm_id", "firm", "cik", "ticker", "id"]),
+        period: find_any(&["period", "date", "month", "year"]),
+        equity: find_any(&["equity", "equity_value", "market_cap", "E"]),
+        eq_vol: find_any(&["equity_vol", "sigma_e", "sigma_E"]),
+        debt_face: find_any(&["debt_face", "default_point", "debt", "F"]),
+        std_debt: find_any(&["short_term_debt", "std", "dlc"]),
+        ltd_debt: find_any(&["long_term_debt", "ltd", "dltt"]),
+        r: find_any(&["risk_free_rate", "r", "rf"]),
+        delta: find_any(&["payout_yield", "delta", "dividend_yield"]),
+        t: find_any(&["maturity", "horizon", "T"]),
+        v: find_any(&["asset_value", "V"]),
+        sa: find_any(&["asset_vol", "sigma_a", "sigma_A"]),
+        drift: find_any(&["asset_drift", "mu_a", "mu_A", "mu"]),
+        barrier: find_any(&["barrier", "K"]),
+        barrier_ratio: find_any(&["barrier_to_face", "barrier_ratio"]),
+        gamma: find_any(&["barrier_growth", "gamma"]),
+        coupon: find_any(&["coupon", "C"]),
+        principal: find_any(&["principal", "P"]),
+        tax: find_any(&["tax_rate", "tau"]),
+        alpha: find_any(&["bankruptcy_cost", "alpha"]),
+        ret: find_any(&["trailing_equity_return", "equity_return"]),
+    };
 
-    if idx_debt_face.is_none() && (idx_std.is_none() || idx_ltd.is_none()) {
+    if cols.debt_face.is_none() && (cols.std_debt.is_none() || cols.ltd_debt.is_none()) {
         return Err(MertonError::CsvParse {
             line: 1,
             message:
@@ -859,212 +1420,236 @@ pub fn read_firm_month_panel_fast(
                     .to_string(),
         });
     }
-    if idx_equity.is_none() && idx_v.is_none() {
+    if cols.equity.is_none() && cols.v.is_none() {
         return Err(MertonError::CsvParse {
             line: 1,
             message: "CSV must contain either `equity` or `asset_value`".to_string(),
         });
     }
+    Ok(cols)
+}
 
-    let mut data = FlatPanelData::default();
-    let mut firm_lookup: HashMap<String, usize> = HashMap::new();
-    let mut last_firm_name = String::new();
-    let mut last_firm_id = 0usize;
-    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(n_cols);
-    let mut owned_fields: Vec<String> = Vec::new();
-    let mut row_idx = 0usize;
-
+/// Parses the CSV header from the front of `raw`, returning `(headers, header_end_byte, header_line_num)`.
+fn parse_header_prefix(raw: &[u8]) -> Result<(Vec<String>, usize, usize)> {
+    let mut pos = 0usize;
+    let mut header_line_num = 0usize;
     loop {
-        line_buf.clear();
-        let n = reader.read_line(&mut line_buf)?;
-        if n == 0 {
-            break;
-        }
-        line_num += 1;
-        let trimmed = line_buf.trim_end_matches(&['\r', '\n'][..]);
-        if trimmed.trim().is_empty() {
-            continue;
-        }
-
-        let is_quoted = trimmed.as_bytes().contains(&b'"');
-        let field_count = if is_quoted {
-            owned_fields = parse_csv_line(trimmed, line_num, ',')?;
-            owned_fields.len()
-        } else {
-            split_unquoted_spans(trimmed, &mut spans);
-            spans.len()
-        };
-
-        if field_count != n_cols {
+        if pos >= raw.len() {
             return Err(MertonError::CsvParse {
-                line: line_num,
-                message: format!("expected {n_cols} columns, got {field_count}"),
+                line: 1,
+                message: "CSV input contains no header row".to_string(),
             });
         }
-
-        let field_at = |col: usize| -> &str {
-            if is_quoted {
-                owned_fields[col].as_str()
-            } else {
-                let (a, b) = spans[col];
-                &trimmed[a..b]
-            }
-        };
-
-        // Intern firm_id with single-entry cache (ideal for firm-sorted panels).
-        let f_idx = if let Some(c) = idx_firm {
-            let name = field_at(c).trim();
-            if !last_firm_name.is_empty() && name == last_firm_name {
-                last_firm_id
-            } else if let Some(&id) = firm_lookup.get(name) {
-                last_firm_name.clear();
-                last_firm_name.push_str(name);
-                last_firm_id = id;
-                id
-            } else {
-                let id = data.firm_names.len();
-                let owned = name.to_string();
-                data.firm_names.push(owned.clone());
-                firm_lookup.insert(owned.clone(), id);
-                last_firm_name = owned;
-                last_firm_id = id;
-                id
-            }
+        let rel_nl = raw[pos..].iter().position(|&b| b == b'\n');
+        let line_end = rel_nl.map_or(raw.len(), |off| pos + off);
+        let line_bytes = raw[pos..line_end]
+            .strip_suffix(b"\r")
+            .unwrap_or(&raw[pos..line_end]);
+        pos = rel_nl.map_or(raw.len(), |_| line_end + 1);
+        header_line_num += 1;
+        let line_bytes = if header_line_num == 1 {
+            line_bytes
+                .strip_prefix(&[0xEF, 0xBB, 0xBF])
+                .unwrap_or(line_bytes)
         } else {
-            let id = data.firm_names.len();
-            data.firm_names.push(format!("ROW_{row_idx}"));
-            id
+            line_bytes
         };
-        data.firm_idx.push(f_idx);
-
-        if retain_periods {
-            if let Some(c) = idx_period {
-                data.periods.push(field_at(c).trim().to_string());
-            } else {
-                data.periods.push(row_idx.to_string());
-            }
+        if trim_ascii_bytes(line_bytes).is_empty() {
+            continue;
         }
+        let text = std::str::from_utf8(line_bytes).map_err(|_| MertonError::CsvParse {
+            line: header_line_num,
+            message: "invalid UTF-8 in CSV header".to_string(),
+        })?;
+        let parsed = parse_csv_line(text, header_line_num, ',')?;
+        if parsed.is_empty() {
+            return Err(MertonError::CsvParse {
+                line: header_line_num,
+                message: "empty CSV header".to_string(),
+            });
+        }
+        let headers = parsed.into_iter().map(|s| s.trim().to_string()).collect();
+        return Ok((headers, pos, header_line_num));
+    }
+}
 
-        let (std_val, ltd_val, f_val) = if let Some(c) = idx_debt_face {
-            let f = parse_f64_cell(field_at(c), line_num, "debt_face")?;
-            let s = match idx_std {
-                Some(sc) if !field_at(sc).trim().is_empty() => {
-                    parse_f64_cell(field_at(sc), line_num, "short_term_debt")?
+/// Reads a CSV structural credit panel directly into contiguous [`FlatPanelData`] buffers.
+///
+/// Uses a bit-exact Clinger fast-path decimal parser, parallel `pread` chunk reading on Unix
+/// (avoiding a monolithic single-threaded `fs::read`), newline-aligned `std::thread::scope`
+/// parsing, and parallel column merging with deterministic firm interning.
+pub fn read_firm_month_panel_fast(
+    path: &Path,
+    ltd_weight: f64,
+    retain_periods: bool,
+) -> Result<FlatPanelData> {
+    require_non_negative("ltd_weight", ltd_weight)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        let file = File::open(path)?;
+        let file_len = file.metadata()?.len() as usize;
+        if file_len >= 256 * 1024 {
+            // Read header prefix (first line usually < 256 bytes; expand only if needed).
+            let mut prefix_len = file_len.min(8192);
+            let (headers, header_end, header_line_num) = loop {
+                let mut prefix = vec![0u8; prefix_len];
+                file.read_exact_at(&mut prefix, 0)?;
+                if prefix_len == file_len || prefix.contains(&b'\n') {
+                    // Ensure we actually captured a non-empty header line ending in '\n'.
+                    let has_header_nl = prefix.split(|&b| b == b'\n').any(|ln| {
+                        !trim_ascii_bytes(ln.strip_suffix(b"\r").unwrap_or(ln)).is_empty()
+                    });
+                    if has_header_nl && (prefix_len == file_len || prefix.contains(&b'\n')) {
+                        match parse_header_prefix(&prefix) {
+                            Ok((h, end, ln)) if end < prefix_len || prefix_len == file_len => {
+                                break (h, end, ln);
+                            }
+                            Ok(_) if prefix_len < file_len => {
+                                prefix_len = (prefix_len * 2).min(file_len);
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                            Ok(v) => break v,
+                        }
+                    }
                 }
-                _ => f,
+                prefix_len = (prefix_len * 2).min(file_len);
             };
-            let l = match idx_ltd {
-                Some(lc) if !field_at(lc).trim().is_empty() => {
-                    parse_f64_cell(field_at(lc), line_num, "long_term_debt")?
+            let cols = resolve_panel_col_indices(&headers)?;
+            let body_len = file_len.saturating_sub(header_end);
+            if body_len == 0 {
+                return Ok(FlatPanelData::default());
+            }
+
+            let workers = resolve_thread_count(0, body_len / (64 * 1024));
+            let mut bounds = Vec::with_capacity(workers + 1);
+            bounds.push(header_end);
+            for i in 1..workers {
+                let approx = header_end + (body_len * i) / workers;
+                let b = find_next_line_start(&file, approx, file_len)?;
+                if b > *bounds.last().unwrap_or(&header_end) {
+                    bounds.push(b);
                 }
-                _ => 0.0,
-            };
-            (s, l, f)
-        } else {
-            let sc = idx_std.unwrap_or(0);
-            let lc = idx_ltd.unwrap_or(0);
-            let s = parse_f64_cell(field_at(sc), line_num, "short_term_debt")?;
-            let l = parse_f64_cell(field_at(lc), line_num, "long_term_debt")?;
-            (s, l, s + ltd_weight * l)
-        };
-        data.short_term_debt.push(std_val);
-        data.long_term_debt.push(ltd_val);
-        data.debt_face.push(f_val);
-
-        if let Some(c) = idx_equity {
-            data.equity
-                .push(parse_f64_cell(field_at(c), line_num, "equity")?);
-        }
-
-        let eqv = match idx_eq_vol {
-            Some(c) if !field_at(c).trim().is_empty() => {
-                let v = parse_f64_cell(field_at(c), line_num, "equity_vol")?;
-                data.equity_vol_present_count += 1;
-                v
             }
-            _ => f64::NAN,
-        };
-        data.equity_vol.push(eqv);
-
-        let r_val = match idx_r {
-            Some(c) if !field_at(c).trim().is_empty() => {
-                parse_f64_cell(field_at(c), line_num, "risk_free_rate")?
+            if *bounds.last().unwrap_or(&header_end) < file_len {
+                bounds.push(file_len);
             }
-            _ => 0.04,
-        };
-        data.risk_free_rate.push(r_val);
 
-        let d_val = match idx_delta {
-            Some(c) if !field_at(c).trim().is_empty() => {
-                parse_f64_cell(field_at(c), line_num, "payout_yield")?
+            let n_ranges = bounds.len().saturating_sub(1);
+            let file_ref = &file;
+            let bounds_ref = &bounds;
+            let chunk_results: Vec<Result<FlatPanelData>> = thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(n_ranges);
+                for idx in 0..n_ranges {
+                    let start = bounds_ref[idx];
+                    let end = bounds_ref[idx + 1];
+                    let sz = end - start;
+                    handles.push(scope.spawn(move || -> Result<FlatPanelData> {
+                        let mut buf = vec![0u8; sz];
+                        file_ref.read_exact_at(&mut buf, start as u64)?;
+                        parse_panel_chunk(
+                            &buf,
+                            header_line_num + idx,
+                            idx,
+                            cols,
+                            ltd_weight,
+                            retain_periods,
+                        )
+                    }));
+                }
+                let mut out = Vec::with_capacity(handles.len());
+                for h in handles {
+                    match h.join() {
+                        Ok(r) => out.push(r),
+                        Err(_) => out.push(Err(MertonError::Io {
+                            message: "worker panicked in io::read_firm_month_panel_fast"
+                                .to_string(),
+                        })),
+                    }
+                }
+                out
+            });
+
+            let mut chunks = Vec::with_capacity(chunk_results.len());
+            for res in chunk_results {
+                chunks.push(res?);
             }
-            _ => 0.0,
-        };
-        data.payout_yield.push(d_val);
-
-        let t_val = match idx_t {
-            Some(c) if !field_at(c).trim().is_empty() => {
-                parse_f64_cell(field_at(c), line_num, "maturity")?
-            }
-            _ => 1.0,
-        };
-        data.maturity.push(t_val);
-
-        if let Some(c) = idx_v {
-            data.asset_value
-                .push(parse_f64_cell(field_at(c), line_num, "asset_value")?);
+            return Ok(merge_panel_chunks(chunks, cols, retain_periods));
         }
-        if let Some(c) = idx_sa {
-            data.asset_vol
-                .push(parse_f64_cell(field_at(c), line_num, "asset_vol")?);
-        }
-        if let Some(c) = idx_drift {
-            let v = if field_at(c).trim().is_empty() {
-                r_val
-            } else {
-                parse_f64_cell(field_at(c), line_num, "asset_drift")?
-            };
-            data.asset_drift.push(v);
-        }
-        if let Some(c) = idx_barrier {
-            data.barrier
-                .push(parse_f64_cell(field_at(c), line_num, "barrier")?);
-        } else if let Some(c) = idx_barrier_ratio {
-            let ratio = parse_f64_cell(field_at(c), line_num, "barrier_to_face")?;
-            data.barrier.push(ratio * f_val);
-        }
-        if let Some(c) = idx_gamma {
-            data.barrier_growth
-                .push(parse_f64_cell(field_at(c), line_num, "barrier_growth")?);
-        }
-        if let Some(c) = idx_coupon {
-            data.coupon
-                .push(parse_f64_cell(field_at(c), line_num, "coupon")?);
-        }
-        if let Some(c) = idx_principal {
-            data.principal
-                .push(parse_f64_cell(field_at(c), line_num, "principal")?);
-        }
-        if let Some(c) = idx_tax {
-            data.tax_rate
-                .push(parse_f64_cell(field_at(c), line_num, "tax_rate")?);
-        }
-        if let Some(c) = idx_alpha {
-            data.bankruptcy_cost
-                .push(parse_f64_cell(field_at(c), line_num, "bankruptcy_cost")?);
-        }
-        if let Some(c) = idx_ret {
-            data.trailing_equity_return.push(parse_f64_cell(
-                field_at(c),
-                line_num,
-                "trailing_equity_return",
-            )?);
-        }
-
-        row_idx += 1;
     }
 
-    Ok(data)
+    let raw = fs::read(path)?;
+    let (headers, pos, header_line_num) = parse_header_prefix(&raw)?;
+    let cols = resolve_panel_col_indices(&headers)?;
+    let body = &raw[pos..];
+    if body.is_empty() {
+        return Ok(FlatPanelData::default());
+    }
+
+    let workers = if body.len() >= 256 * 1024 {
+        resolve_thread_count(0, body.len() / (64 * 1024))
+    } else {
+        1
+    };
+
+    if workers == 1 {
+        return parse_panel_chunk(body, header_line_num, 0, cols, ltd_weight, retain_periods);
+    }
+
+    // Partition body at exact newline boundaries (non-Unix fallback).
+    let mut slices: Vec<&[u8]> = Vec::with_capacity(workers);
+    let mut start = 0usize;
+    let target_step = body.len().div_ceil(workers);
+    for w in 0..workers {
+        if start >= body.len() {
+            break;
+        }
+        if w + 1 == workers {
+            slices.push(&body[start..]);
+            break;
+        }
+        let approx = (start + target_step).min(body.len());
+        let end = body[approx..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(body.len(), |off| approx + off + 1);
+        slices.push(&body[start..end]);
+        start = end;
+    }
+
+    let chunk_results: Vec<Result<FlatPanelData>> = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(slices.len());
+        for (idx, slice) in slices.into_iter().enumerate() {
+            handles.push(scope.spawn(move || {
+                parse_panel_chunk(
+                    slice,
+                    header_line_num + idx,
+                    idx,
+                    cols,
+                    ltd_weight,
+                    retain_periods,
+                )
+            }));
+        }
+        let mut out = Vec::with_capacity(handles.len());
+        for h in handles {
+            match h.join() {
+                Ok(r) => out.push(r),
+                Err(_) => out.push(Err(MertonError::Io {
+                    message: "worker panicked in io::read_firm_month_panel_fast".to_string(),
+                })),
+            }
+        }
+        out
+    });
+
+    let mut chunks = Vec::with_capacity(chunk_results.len());
+    for res in chunk_results {
+        chunks.push(res?);
+    }
+    Ok(merge_panel_chunks(chunks, cols, retain_periods))
 }
 
 /// Parses CBOE VIX closing volatility records (`cboe_vix_real.csv`) from a [`CsvTable`].

@@ -306,10 +306,17 @@ fn cli_bench_command_cold_and_warm_timings() -> Result<()> {
     assert!(status.success(), "bench failed: {err}");
     assert_eq!(js.trim(), file_js.trim());
     assert!(js.contains("\"command\": \"bench\""));
+    assert!(js.contains("\"scale_ms_median\""));
+    assert!(js.contains("\"threads_scaling\""));
+    assert!(js.contains("\"threads_1_ms\""));
+    assert!(js.contains("\"threads_n_ms\""));
     assert!(js.contains("\"cold_e2e_ms\""));
     assert!(js.contains("\"median_e2e_ms\""));
     assert!(js.contains("\"median_warm_compute_ms\""));
     assert!(js.contains("\"rows_per_sec_warm\""));
+    assert!(extract_json_number(&js, "scale_ms_median")? > 0.0);
+    assert!(extract_json_number(&js, "threads_1_ms")? > 0.0);
+    assert!(extract_json_number(&js, "threads_n_ms")? > 0.0);
     assert!(extract_json_number(&js, "rows_per_sec_warm")? > 0.0);
     Ok(())
 }

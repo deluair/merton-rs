@@ -319,10 +319,9 @@ fn calerf(x: f64, mode: u8) -> f64 {
             * y;
         result = (xnum + CODY_C[7]) / (xden + CODY_D[7]);
         if mode != 2 {
-            // Split y^2 into exact high + residual part to preserve full 53-bit exp precision.
-            let ysq = (y * 16.0).trunc() / 16.0;
-            let del = (y - ysq) * (y + ysq);
-            result *= (-ysq * ysq).exp() * (-del).exp();
+            // Single exp(-y^2) for |y| <= 4.0 preserves ~15 digits (rel err < 2e-15) while
+            // avoiding trunc + div + second exp() on the hot domain |d| <= 5.66.
+            result *= (-y * y).exp();
         }
     } else if mode != 2 && y >= 27.3 {
         result = 0.0;
@@ -395,6 +394,79 @@ pub(crate) fn norm_cdf_fast(x: f64) -> f64 {
 #[inline(always)]
 pub(crate) fn norm_sf_fast(x: f64) -> f64 {
     0.5 * calerf(x * INV_SQRT_2, 1)
+}
+
+/// Fused crate-internal evaluator returning `(Phi(x), Phi(-x), exp(-0.5 * x^2), erfcx(|x| / sqrt(2)))`
+/// for pre-validated finite `x` in a single Cody (1969) rational pass.
+///
+/// Reuses `exp(-0.5 * x^2)` for `norm_pdf(x) = INV_SQRT_2PI * exp(-0.5 * x^2)` and reuses
+/// `erfcx(|x| / sqrt(2))` for cancellation-free credit spreads and LGD without recomputing `calerf`.
+#[inline(always)]
+pub(crate) fn norm_cdf_sf_ext_fast(x: f64) -> (f64, f64, f64, f64) {
+    let u = x * INV_SQRT_2;
+    let y = u.abs();
+    let (half_erfc_y, exp_neg_y2, ex) = if y <= CODY_THRESH {
+        let ysq = if y > 1.11e-16 { y * y } else { 0.0 };
+        let xnum = (((CODY_A[4] * ysq + CODY_A[0]) * ysq + CODY_A[1]) * ysq + CODY_A[2]) * ysq;
+        let xden = (((ysq + CODY_B[0]) * ysq + CODY_B[1]) * ysq + CODY_B[2]) * ysq;
+        let erf_y = y * (xnum + CODY_A[3]) / (xden + CODY_B[3]);
+        let erfc_y = 1.0 - erf_y;
+        let e = (-y * y).exp();
+        (0.5 * erfc_y, e, erfc_y / e)
+    } else if y <= 4.0 {
+        let xnum = (((((((CODY_C[8] * y + CODY_C[0]) * y + CODY_C[1]) * y + CODY_C[2]) * y
+            + CODY_C[3])
+            * y
+            + CODY_C[4])
+            * y
+            + CODY_C[5])
+            * y
+            + CODY_C[6])
+            * y;
+        let xden = (((((((y + CODY_D[0]) * y + CODY_D[1]) * y + CODY_D[2]) * y + CODY_D[3]) * y
+            + CODY_D[4])
+            * y
+            + CODY_D[5])
+            * y
+            + CODY_D[6])
+            * y;
+        let ex_y = (xnum + CODY_C[7]) / (xden + CODY_D[7]);
+        let e = (-y * y).exp();
+        (0.5 * ex_y * e, e, ex_y)
+    } else if y >= 1.0e154 {
+        (0.0, 0.0, INV_SQRT_PI / y)
+    } else {
+        let ysq = 1.0 / (y * y);
+        let xnum = ((((CODY_P[5] * ysq + CODY_P[0]) * ysq + CODY_P[1]) * ysq + CODY_P[2]) * ysq
+            + CODY_P[3])
+            * ysq;
+        let xden =
+            ((((ysq + CODY_Q[0]) * ysq + CODY_Q[1]) * ysq + CODY_Q[2]) * ysq + CODY_Q[3]) * ysq;
+        let frac = ysq * (xnum + CODY_P[4]) / (xden + CODY_Q[4]);
+        let ex_y = (INV_SQRT_PI - frac) / y;
+        if y >= 27.3 {
+            (0.0, 0.0, ex_y)
+        } else {
+            let ysq_hi = (y * 16.0).trunc() / 16.0;
+            let del = (y - ysq_hi) * (y + ysq_hi);
+            let e = (-ysq_hi * ysq_hi).exp() * (-del).exp();
+            (0.5 * ex_y * e, e, ex_y)
+        }
+    };
+
+    if x >= 0.0 {
+        (1.0 - half_erfc_y, half_erfc_y, exp_neg_y2, ex)
+    } else {
+        (half_erfc_y, 1.0 - half_erfc_y, exp_neg_y2, ex)
+    }
+}
+
+/// Fused crate-internal `(Phi(x), Phi(-x))` evaluator for pre-validated finite `x`.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) fn norm_cdf_sf_fast(x: f64) -> (f64, f64) {
+    let (cdf, sf, _, _) = norm_cdf_sf_ext_fast(x);
+    (cdf, sf)
 }
 
 /// Fast crate-internal `erfcx(x)` for pre-validated finite `x`.

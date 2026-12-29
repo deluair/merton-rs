@@ -662,7 +662,6 @@ pub fn price_leland_toft(params: &LelandToftParams) -> Result<LelandToftValuatio
 struct LelandToftPrecomp {
     v: f64,
     r: f64,
-    t: f64,
     tau: f64,
     alpha: f64,
     a: f64,
@@ -672,8 +671,10 @@ struct LelandToftPrecomp {
     b0: f64,
     den: f64,
     c1: f64,
-    s2: f64,
-    s_sqrt_t: f64,
+    a_s2_t: f64,
+    z_s2_t: f64,
+    inv_s_sqrt_t: f64,
+    inv_2s2t: f64,
     rt: f64,
     exp_neg_rt: f64,
 }
@@ -687,13 +688,13 @@ impl LelandToftPrecomp {
         let den = 1.0 + x * firm.bankruptcy_cost + (1.0 - firm.bankruptcy_cost) * b0;
         let c1 = (b0 - a0 - x * firm.tax_rate) / (firm.risk_free_rate * den);
         let s2 = firm.asset_vol * firm.asset_vol;
+        let s2_t = s2 * firm.maturity;
         let s_sqrt_t = firm.asset_vol * firm.maturity.sqrt();
         let rt = firm.risk_free_rate * firm.maturity;
         let exp_neg_rt = (-rt).exp();
         Self {
             v: firm.asset_value,
             r: firm.risk_free_rate,
-            t: firm.maturity,
             tau: firm.tax_rate,
             alpha: firm.bankruptcy_cost,
             a,
@@ -703,8 +704,10 @@ impl LelandToftPrecomp {
             b0,
             den,
             c1,
-            s2,
-            s_sqrt_t,
+            a_s2_t: a * s2_t,
+            z_s2_t: z * s2_t,
+            inv_s_sqrt_t: 1.0 / s_sqrt_t,
+            inv_2s2t: 0.5 / s2_t,
             rt,
             exp_neg_rt,
         }
@@ -727,15 +730,14 @@ impl LelandToftPrecomp {
             });
         }
         let b = (self.v / vb).ln();
-        let a_s2_t = self.a * self.s2 * self.t;
-        let z_s2_t = self.z * self.s2 * self.t;
-        let h1 = (-b - a_s2_t) / self.s_sqrt_t;
-        let h2 = (-b + a_s2_t) / self.s_sqrt_t;
-        let q1 = (-b - z_s2_t) / self.s_sqrt_t;
-        let q2 = (-b + z_s2_t) / self.s_sqrt_t;
+        let h1 = (-b - self.a_s2_t) * self.inv_s_sqrt_t;
+        let h2 = (-b + self.a_s2_t) * self.inv_s_sqrt_t;
+        let q1 = (-b - self.z_s2_t) * self.inv_s_sqrt_t;
+        let q2 = (-b + self.z_s2_t) * self.inv_s_sqrt_t;
 
         let f_term1 = norm_cdf_fast(h1);
-        let cs_base = -(b + a_s2_t).powi(2) / (2.0 * self.s2 * self.t);
+        let b_plus = b + self.a_s2_t;
+        let cs_base = -(b_plus * b_plus) * self.inv_2s2t;
         let f_term2 = if h2 < 0.0 {
             if cs_base < -745.0 {
                 0.0
@@ -1006,7 +1008,7 @@ pub fn optimize_leland_toft_capital(firm: &LelandToftFirm) -> Result<LelandToftO
     )?;
 
     let optimal_principal = opt.argmax;
-    let optimal_coupon = solve_leland_toft_par_coupon(firm, optimal_principal)?;
+    let optimal_coupon = pre.solve_par_coupon(optimal_principal)?;
     let valuation = price_leland_toft(&firm.with_debt(optimal_coupon, optimal_principal))?;
     let optimal_spread = optimal_coupon / optimal_principal - firm.risk_free_rate;
 

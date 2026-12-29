@@ -3,7 +3,7 @@
   "tolerance": 1e-10,
   "criterion": "abs_diff <= tol * max(1.0, |python_val|) across all 90 fields; strict unscaled abs_diff <= tol on core parity target fields",
   "overall_max_abs_diff": 4.1609382606111467e-10,
-  "overall_max_rel_diff": 1.4369616607723401e-12,
+  "overall_max_rel_diff": 1.4372947276797277e-12,
   "core_target_fields_max_abs_diff": 2.0463630789890885e-11,
   "core_target_fields_abs_pass": true,
   "rust_binary": "/tmp/rust-econ-fleet/target/release/merton",
@@ -14,20 +14,20 @@
       "n_fields": 58,
       "breach_flag_mismatches": 0,
       "max_abs_diff": 5.2295945351943374e-11,
-      "max_rel_diff": 3.3069671474893467e-13,
+      "max_rel_diff": 3.308737472514769e-13,
       "pass": true
     },
     "kmv_rows": {
       "n_rows": 450,
       "n_fields": 11,
       "max_abs_diff": 4.1609382606111467e-10,
-      "max_rel_diff": 1.4369616607723401e-12,
+      "max_rel_diff": 1.4372947276797277e-12,
       "pass": true
     },
     "scale_estimates": {
       "n_rows": 600000,
       "n_fields": 13,
-      "max_abs_diff": 1.0686562745831907e-11,
+      "max_abs_diff": 2.1600499167107046e-12,
       "max_rel_diff": 5.109431908207289e-14,
       "all_abs_pass": true,
       "pass": true
@@ -43,27 +43,27 @@
   },
   "timings_and_speedup": {
     "parity_1k": {
-      "rust_ms": 3.893026,
-      "rust_wall_ms": 21.425518993055448,
-      "python_scipy_root_ms": 2426.1927919869777,
-      "speedup_x": 623.2151524256395
+      "rust_ms": 4.056212,
+      "rust_wall_ms": 20.70825602277182,
+      "python_scipy_root_ms": 2427.3106190084945,
+      "speedup_x": 598.4180853980251
     },
     "scale_600k": {
-      "rust_cold_e2e_ms": 242.535142,
-      "rust_median_e2e_ms": 260.079797,
-      "rust_median_io_ms": 199.300363,
-      "rust_median_warm_compute_ms": 60.684017,
-      "rust_rows_per_sec_warm": 9887282.181731641,
-      "rust_wall_ms_total_for_runs": 996.4797380089294,
-      "rust_peak_rss_mb": 119.66796875,
-      "python_cold_e2e_ms": 846.1287009995431,
-      "python_median_e2e_ms": 696.4492289989721,
-      "python_median_io_ms": 110.19323399523273,
-      "python_median_warm_compute_ms": 540.8137049817014,
-      "python_rows_per_sec_warm": 1109439.3401518941,
-      "python_peak_rss_mb": 576.40234375,
-      "speedup_e2e_x": 2.6778290241397418,
-      "speedup_warm_compute_x": 8.911962848169749
+      "rust_cold_e2e_ms": 102.443433,
+      "rust_median_e2e_ms": 97.232979,
+      "rust_median_io_ms": 39.143334,
+      "rust_median_warm_compute_ms": 33.768012999999996,
+      "rust_rows_per_sec_warm": 17768294.509955324,
+      "rust_wall_ms_total_for_runs": 1172.9024820087943,
+      "rust_peak_rss_mb": 193.94921875,
+      "python_cold_e2e_ms": 716.7338560102507,
+      "python_median_e2e_ms": 622.9371830122545,
+      "python_median_io_ms": 101.7424059973564,
+      "python_median_warm_compute_ms": 504.71225898945704,
+      "python_rows_per_sec_warm": 1188796.169130763,
+      "python_peak_rss_mb": 576.3125,
+      "speedup_e2e_x": 6.406645043882226,
+      "speedup_warm_compute_x": 14.9464601008492
     }
   },
   "worst_fields_by_group": {
@@ -72,7 +72,7 @@
         "bc_debt_early_rebate_pv",
         {
           "max_abs_diff": 1.6086687537608668e-11,
-          "max_rel_diff": 3.3069671474893467e-13,
+          "max_rel_diff": 3.308737472514769e-13,
           "worst_row": 899,
           "worst_rel_row": 484,
           "rust_val": 324.52337111107545,
@@ -84,11 +84,11 @@
       [
         "vega",
         {
-          "max_abs_diff": 2.2595258997171186e-11,
-          "max_rel_diff": 2.2040009070202547e-13,
+          "max_abs_diff": 2.3078428057488054e-11,
+          "max_rel_diff": 2.2124223078658562e-13,
           "worst_row": 484,
           "worst_rel_row": 960,
-          "rust_val": 234.61716760560427,
+          "rust_val": 234.61716760560378,
           "python_val": 234.61716760562686,
           "pass_abs_1e10": true,
           "pass": true
@@ -97,11 +97,11 @@
       [
         "theta",
         {
-          "max_abs_diff": 1.5347723092418164e-12,
-          "max_rel_diff": 1.3312663181250375e-13,
+          "max_abs_diff": 1.5205614545266144e-12,
+          "max_rel_diff": 1.327418727610225e-13,
           "worst_row": 899,
           "worst_rel_row": 921,
-          "rust_val": -39.15458266120485,
+          "rust_val": -39.15458266120486,
           "python_val": -39.15458266120638,
           "pass_abs_1e10": true,
           "pass": true
@@ -138,11 +138,11 @@
       [
         "dd_q",
         {
-          "max_abs_diff": 1.4369616607723401e-12,
-          "max_rel_diff": 1.4369616607723401e-12,
+          "max_abs_diff": 1.4372947276797277e-12,
+          "max_rel_diff": 1.4372947276797277e-12,
           "worst_row": 112,
           "worst_rel_row": 112,
-          "rust_val": 0.6203366983911714,
+          "rust_val": 0.6203366983911711,
           "python_val": 0.6203366983926084,
           "pass_abs_1e10": true,
           "pass": true
@@ -151,11 +151,11 @@
       [
         "dd_p",
         {
-          "max_abs_diff": 1.4934720127257606e-12,
-          "max_rel_diff": 1.136735142670067e-12,
+          "max_abs_diff": 1.496580637194711e-12,
+          "max_rel_diff": 1.1324807427420554e-12,
           "worst_row": 6,
           "worst_rel_row": 49,
-          "rust_val": 2.082019495701068,
+          "rust_val": 2.082019495701065,
           "python_val": 2.0820194957025615,
           "pass_abs_1e10": true,
           "pass": true
@@ -164,11 +164,11 @@
       [
         "asset_vol",
         {
-          "max_abs_diff": 4.96269692007445e-13,
-          "max_rel_diff": 4.96269692007445e-13,
+          "max_abs_diff": 4.964362254611387e-13,
+          "max_rel_diff": 4.964362254611387e-13,
           "worst_row": 112,
           "worst_rel_row": 112,
-          "rust_val": 0.46322263376635386,
+          "rust_val": 0.46322263376635403,
           "python_val": 0.4632226337658576,
           "pass_abs_1e10": true,
           "pass": true
@@ -177,11 +177,11 @@
       [
         "pd_q",
         {
-          "max_abs_diff": 4.730105196415479e-13,
-          "max_rel_diff": 4.730105196415479e-13,
+          "max_abs_diff": 4.730660307927792e-13,
+          "max_rel_diff": 4.730660307927792e-13,
           "worst_row": 112,
           "worst_rel_row": 112,
-          "rust_val": 0.26751806932892463,
+          "rust_val": 0.2675180693289247,
           "python_val": 0.2675180693284516,
           "pass_abs_1e10": true,
           "pass": true
@@ -190,11 +190,11 @@
       [
         "edf_p",
         {
-          "max_abs_diff": 2.725319969698603e-13,
-          "max_rel_diff": 2.725319969698603e-13,
+          "max_abs_diff": 2.714772850964664e-13,
+          "max_rel_diff": 2.714772850964664e-13,
           "worst_row": 49,
           "worst_rel_row": 49,
-          "rust_val": 0.13653350444477927,
+          "rust_val": 0.13653350444477821,
           "python_val": 0.13653350444450674,
           "pass_abs_1e10": true,
           "pass": true
@@ -214,17 +214,6 @@
         }
       ],
       [
-        "mean_credit_spread_bps",
-        {
-          "max_abs_diff": 7.332801033044234e-12,
-          "max_rel_diff": 2.2178658086219346e-14,
-          "rust_val": 330.62419757488794,
-          "python_val": 330.6241975748953,
-          "pass_abs_1e10": true,
-          "pass": true
-        }
-      ],
-      [
         "debt_weighted_spread_bps",
         {
           "max_abs_diff": 2.1600499167107046e-12,
@@ -236,12 +225,12 @@
         }
       ],
       [
-        "mean_asset_value",
+        "mean_credit_spread_bps",
         {
-          "max_abs_diff": 1.0686562745831907e-11,
-          "max_rel_diff": 7.507539426598776e-15,
-          "rust_val": 1423.4441057971824,
-          "python_val": 1423.4441057971717,
+          "max_abs_diff": 1.6484591469634324e-12,
+          "max_rel_diff": 4.98589987984776e-15,
+          "rust_val": 330.6241975748969,
+          "python_val": 330.6241975748953,
           "pass_abs_1e10": true,
           "pass": true
         }
@@ -249,10 +238,21 @@
       [
         "mean_dd_p",
         {
-          "max_abs_diff": 1.9095836023552692e-14,
-          "max_rel_diff": 5.717057549362917e-15,
-          "rust_val": 3.340151093228113,
+          "max_abs_diff": 3.1086244689504383e-15,
+          "max_rel_diff": 9.306837871055911e-16,
+          "rust_val": 3.340151093228135,
           "python_val": 3.340151093228132,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "mean_dd_q",
+        {
+          "max_abs_diff": 2.220446049250313e-15,
+          "max_rel_diff": 6.948315013796118e-16,
+          "rust_val": 3.19566117086163,
+          "python_val": 3.195661170861628,
           "pass_abs_1e10": true,
           "pass": true
         }

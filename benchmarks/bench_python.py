@@ -1209,6 +1209,7 @@ def main() -> None:
         "engine": "python_numpy_scipy",
         "numpy_version": np.__version__,
         "pandas_version": pd.__version__,
+        "scale_ms_median": float(scale["median_e2e_ms"]),
         "parity": {k: v for k, v in parity.items() if k not in ("rows", "kmv_rows")},
         "scale": scale,
         "edgar_real": edgar,
