@@ -1,0 +1,263 @@
+{
+  "status": "PASS",
+  "tolerance": 1e-10,
+  "criterion": "abs_diff <= tol * max(1.0, |python_val|) across all 90 fields; strict unscaled abs_diff <= tol on core parity target fields",
+  "overall_max_abs_diff": 4.1609382606111467e-10,
+  "overall_max_rel_diff": 1.4369616607723401e-12,
+  "core_target_fields_max_abs_diff": 2.0463630789890885e-11,
+  "core_target_fields_abs_pass": true,
+  "rust_binary": "/tmp/rust-econ-fleet/target/release/merton",
+  "rust_threads": 16,
+  "checks": {
+    "parity_rows": {
+      "n_rows": 1000,
+      "n_fields": 58,
+      "breach_flag_mismatches": 0,
+      "max_abs_diff": 5.2295945351943374e-11,
+      "max_rel_diff": 3.3069671474893467e-13,
+      "pass": true
+    },
+    "kmv_rows": {
+      "n_rows": 450,
+      "n_fields": 11,
+      "max_abs_diff": 4.1609382606111467e-10,
+      "max_rel_diff": 1.4369616607723401e-12,
+      "pass": true
+    },
+    "scale_estimates": {
+      "n_rows": 600000,
+      "n_fields": 13,
+      "max_abs_diff": 1.0686562745831907e-11,
+      "max_rel_diff": 5.109431908207289e-14,
+      "all_abs_pass": true,
+      "pass": true
+    },
+    "edgar_real": {
+      "n_rows": 17,
+      "n_fields": 8,
+      "max_abs_diff": 2.7284841053187847e-12,
+      "max_rel_diff": 6.492527752463759e-15,
+      "all_abs_pass": true,
+      "pass": true
+    }
+  },
+  "timings_and_speedup": {
+    "parity_1k": {
+      "rust_ms": 9.151083000000002,
+      "rust_wall_ms": 36.23800800414756,
+      "python_scipy_root_ms": 2376.6876309819054,
+      "speedup_x": 259.7165418543253
+    },
+    "scale_600k": {
+      "rust_cold_e2e_ms": 233.257821,
+      "rust_median_e2e_ms": 242.497289,
+      "rust_median_io_ms": 193.611739,
+      "rust_median_warm_compute_ms": 50.227019999999996,
+      "rust_rows_per_sec_warm": 11945761.464645922,
+      "rust_wall_ms_total_for_runs": 893.0031129857525,
+      "rust_peak_rss_mb": 123.87890625,
+      "python_cold_e2e_ms": 723.4861080069095,
+      "python_median_e2e_ms": 723.4861080069095,
+      "python_median_io_ms": 104.73036600160412,
+      "python_median_warm_compute_ms": 540.635003009811,
+      "python_rows_per_sec_warm": 1109806.0552122847,
+      "python_peak_rss_mb": 575.984375,
+      "speedup_e2e_x": 2.9834812215443343,
+      "speedup_warm_compute_x": 10.763827975655555
+    }
+  },
+  "worst_fields_by_group": {
+    "parity_rows": [
+      [
+        "bc_debt_early_rebate_pv",
+        {
+          "max_abs_diff": 1.6086687537608668e-11,
+          "max_rel_diff": 3.3069671474893467e-13,
+          "worst_row": 899,
+          "worst_rel_row": 484,
+          "rust_val": 324.52337111107545,
+          "python_val": 324.52337111109154,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "vega",
+        {
+          "max_abs_diff": 2.2595258997171186e-11,
+          "max_rel_diff": 2.2040009070202547e-13,
+          "worst_row": 484,
+          "worst_rel_row": 960,
+          "rust_val": 234.61716760560427,
+          "python_val": 234.61716760562686,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "theta",
+        {
+          "max_abs_diff": 1.5347723092418164e-12,
+          "max_rel_diff": 1.3312663181250375e-13,
+          "worst_row": 899,
+          "worst_rel_row": 921,
+          "rust_val": -39.15458266120485,
+          "python_val": -39.15458266120638,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "bc_debt_maturity_recovery_pv",
+        {
+          "max_abs_diff": 4.710898338089464e-12,
+          "max_rel_diff": 1.3209180906210197e-13,
+          "worst_row": 484,
+          "worst_rel_row": 162,
+          "rust_val": 42.23527010090763,
+          "python_val": 42.23527010091234,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "leland_bankruptcy_cost_pv",
+        {
+          "max_abs_diff": 1.0889067425523535e-12,
+          "max_rel_diff": 1.268984917146554e-13,
+          "worst_row": 484,
+          "worst_rel_row": 564,
+          "rust_val": 12.810245039969253,
+          "python_val": 12.810245039970342,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ]
+    ],
+    "kmv_rows": [
+      [
+        "dd_q",
+        {
+          "max_abs_diff": 1.4369616607723401e-12,
+          "max_rel_diff": 1.4369616607723401e-12,
+          "worst_row": 112,
+          "worst_rel_row": 112,
+          "rust_val": 0.6203366983911714,
+          "python_val": 0.6203366983926084,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "dd_p",
+        {
+          "max_abs_diff": 1.4934720127257606e-12,
+          "max_rel_diff": 1.136735142670067e-12,
+          "worst_row": 6,
+          "worst_rel_row": 49,
+          "rust_val": 2.082019495701068,
+          "python_val": 2.0820194957025615,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "asset_vol",
+        {
+          "max_abs_diff": 4.96269692007445e-13,
+          "max_rel_diff": 4.96269692007445e-13,
+          "worst_row": 112,
+          "worst_rel_row": 112,
+          "rust_val": 0.46322263376635386,
+          "python_val": 0.4632226337658576,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "pd_q",
+        {
+          "max_abs_diff": 4.730105196415479e-13,
+          "max_rel_diff": 4.730105196415479e-13,
+          "worst_row": 112,
+          "worst_rel_row": 112,
+          "rust_val": 0.26751806932892463,
+          "python_val": 0.2675180693284516,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "edf_p",
+        {
+          "max_abs_diff": 2.725319969698603e-13,
+          "max_rel_diff": 2.725319969698603e-13,
+          "worst_row": 49,
+          "worst_rel_row": 49,
+          "rust_val": 0.13653350444477927,
+          "python_val": 0.13653350444450674,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ]
+    ],
+    "scale_estimates": [
+      [
+        "median_dd_p",
+        {
+          "max_abs_diff": 1.3722356584366935e-13,
+          "max_rel_diff": 5.109431908207289e-14,
+          "rust_val": 2.685691253136262,
+          "python_val": 2.685691253136125,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "mean_credit_spread_bps",
+        {
+          "max_abs_diff": 7.332801033044234e-12,
+          "max_rel_diff": 2.2178658086219346e-14,
+          "rust_val": 330.62419757488794,
+          "python_val": 330.6241975748953,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "debt_weighted_spread_bps",
+        {
+          "max_abs_diff": 2.1600499167107046e-12,
+          "max_rel_diff": 7.720787557131247e-15,
+          "rust_val": 279.7706711558988,
+          "python_val": 279.77067115589665,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "mean_asset_value",
+        {
+          "max_abs_diff": 1.0686562745831907e-11,
+          "max_rel_diff": 7.507539426598776e-15,
+          "rust_val": 1423.4441057971824,
+          "python_val": 1423.4441057971717,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ],
+      [
+        "mean_dd_p",
+        {
+          "max_abs_diff": 1.9095836023552692e-14,
+          "max_rel_diff": 5.717057549362917e-15,
+          "rust_val": 3.340151093228113,
+          "python_val": 3.340151093228132,
+          "pass_abs_1e10": true,
+          "pass": true
+        }
+      ]
+    ]
+  },
+  "failing_fields": []
+}

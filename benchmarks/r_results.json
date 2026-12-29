@@ -1,0 +1,46 @@
+{
+  "engine": "R",
+  "r_version": "R version 4.6.2 (2026-10-29)",
+  "parity_metrics": {
+    "mean_asset_value": 763.31214619317734,
+    "mean_asset_vol": 0.32828623378927518,
+    "mean_dd_q": 0.98826307615450482,
+    "mean_dd_p": 1.2201914499408431,
+    "mean_edf_p": 0.1636397546086496,
+    "mean_credit_spread": 0.02897295652887907,
+    "mean_black_cox_pd_hit_q": 0.18675177901164919,
+    "mean_black_cox_pd_total_q": 0.25735603265636936,
+    "mean_leland_vb_opt": 236.31331506525626,
+    "mean_leland_optimal_leverage": 0.57395910093111302
+  },
+  "parity_ms": 2622,
+  "scale_ms_median": 528.00000000000045,
+  "scale_runs_ms": [678.99999999999977, 528.00000000000045, 508.99999999999943],
+  "scale_n": 600000,
+  "scale_io_ms_median": 17.999999999999794,
+  "scale_compute_ms_median": 510.00000000000023,
+  "scale_metrics": {
+    "mean_asset_value": 1423.4441057971721,
+    "median_asset_value": 479.61985484248316,
+    "mean_asset_vol": 0.36281473326957608,
+    "median_asset_vol": 0.36493832950073773,
+    "mean_dd_q": 3.1956611708616269,
+    "mean_dd_p": 3.340151093228132,
+    "median_dd_p": 2.6856912531361248,
+    "mean_edf_p": 0.11059520090358294,
+    "debt_weighted_edf": 0.097894655869680783,
+    "mean_credit_spread_bps": 330.62419757489278,
+    "debt_weighted_spread_bps": 279.77067115588278,
+    "mean_lgd_q": 0.13024041857816535,
+    "debt_at_risk_dd_share": 0.24390944261825684,
+    "max_newton_residual": 9.9990724199501958e-14
+  },
+  "kmv_n_rows": 450,
+  "kmv_summary": {
+    "mean_asset_value": 768.15418036461381,
+    "mean_asset_vol": 0.39904570509968745,
+    "mean_dd_p": 0.85017571495152566,
+    "mean_edf_p": 0.29259798881900184
+  },
+  "max_residual": 9.9991864519993977e-14
+}
