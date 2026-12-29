@@ -231,6 +231,71 @@ fn main() -> Result<()> {
 
 ---
 
+## Foreign-Language Wrappers (Python, R & Stata)
+
+Call the compiled pure-Rust `merton` (`merton-cli`) binary directly from Python, R, or Stata with zero extra Rust crates and zero FFI build toolchains. All three wrappers automatically locate `target/release/merton` (or `MERTON_BIN` / `CARGO_TARGET_DIR` / `PATH`).
+
+### Python ([`wrappers/python/merton_py.py`](wrappers/python/merton_py.py))
+
+Marshals CSV paths, dictionaries of NumPy arrays, row dicts, or pandas DataFrames automatically and returns 1D `numpy.ndarray` vectors:
+
+```python
+import sys
+sys.path.insert(0, "wrappers/python")
+import numpy as np
+import merton_py as mp
+
+# Vectorized Merton (1974) 2x2 asset inversion -> NumPy arrays
+sol = mp.solve_merton(
+    equity=np.array([62.5, 45.0, 120.0]),
+    equity_vol=np.array([0.48, 0.55, 0.30]),
+    debt=np.array([100.0, 100.0, 100.0]),
+    rate=0.045, payout=0.01, maturity=1.0, drift=0.08,
+)
+print(sol["asset_value"], sol["dd_p"], sol["edf_p"])
+
+# Full panel across Merton, KMV, Black-Cox, Leland, and Leland-Toft
+panel = mp.solve_panel("benchmarks/data/parity.csv", threads=8)
+est = mp.estimate("benchmarks/data/parity.csv", mode="full", threads=8)
+```
+
+Verify with built-in doctests: `python3 -m doctest -v wrappers/python/merton_py.py`.
+
+### R ([`wrappers/r/merton.R`](wrappers/r/merton.R))
+
+Marshals R `data.frame` / `data.table` inputs via `data.table::fwrite` (base-R `write.csv` fallback) and parses JSON outputs via `jsonlite` or a built-in zero-dependency base-R parser into tidy R lists and `data.frame`s:
+
+```r
+source("wrappers/r/merton.R")
+
+df  <- data.table::fread("benchmarks/data/parity.csv")
+est <- merton_estimate(df, mode = "full", threads = 8L)
+pan <- merton_panel(df, threads = 8L)        # tidy pan$rows & pan$kmv_rows data.frames
+sol <- merton_solve(equity = c(62.5, 45.0), eq_vol = c(0.48, 0.55), debt = 100.0, rate = 0.045)
+str_df <- merton_stress(df, model = "black-cox", threads = 8L)
+```
+
+### Stata ([`wrappers/stata/merton.ado`](wrappers/stata/merton.ado))
+
+Exports the active dataset (or `[varlist] [if] [in]`) to a temporary CSV, invokes `merton` via `shell`, and parses results in pure Mata (zero SSC dependencies) into both `e()` and `r()` scalars:
+
+```stata
+adopath ++ "wrappers/stata"
+import delimited "benchmarks/data/parity.csv", clear
+
+* Panel estimation (stores e() and r() scalars)
+merton, mode(full) threads(8)
+display "Mean DD_P = " e(mean_dd_p) " | Mean EDF_P = " r(mean_edf_p)
+
+* Direct CSV mode (avoids Stata export overhead on large panels)
+merton, input("benchmarks/data/scale.csv") mode(merton) threads(8)
+
+* Single-firm Merton (1974) 2x2 inversion
+merton, equity(62.5) eqvol(0.48) debt(100) rate(0.045) payout(0.01) maturity(1.0) drift(0.08)
+```
+
+---
+
 ## Numerical Parity & Verification
 
 Target tolerance: **`<= 1e-10`** across latent asset value $V$, asset volatility $\sigma_A$, $\text{DD}$, $\text{EDF}$, Black–Cox barrier probabilities/spreads, and Leland $V_B^*$.
@@ -311,6 +376,10 @@ merton-rs/
 │   ├── MATH_SPEC.md            # Complete derivations, theorems, and overflow-free identities
 │   ├── AUDIT_REPORT.md         # Adversarial Reviewer 2 audit & 11 resolved findings
 │   └── DATA_PROVENANCE.md      # SEC EDGAR, U.S. Treasury, Cboe VIX & synthetic data provenance
+├── wrappers/
+│   ├── python/merton_py.py     # Zero-extra-crate Python + NumPy wrapper with runnable doctests
+│   ├── r/merton.R              # Tidy R wrapper using data.table::fwrite + base-R JSON fallback
+│   └── stata/merton.ado        # Stata .ado command (temp CSV + shell + pure Mata e()/r() scalars)
 └── scripts/
     └── verify.sh               # 100% local CI gate (no workflows, fmt, clippy, release tests)
 ```
