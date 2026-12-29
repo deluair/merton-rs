@@ -7,3 +7,7 @@ authors.workspace = true
 description = "Zero-dependency pure Rust core library for structural credit risk modeling"
 
 [dependencies]
+
+[[example]]
+name = "phd_replication"
+path = "../../examples/phd_replication.rs"
