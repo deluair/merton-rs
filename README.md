@@ -11,53 +11,54 @@ In standard empirical workflows, computing structural credit risk across hundred
 - **Zero external dependencies:** `crates/merton-core/Cargo.toml` has an empty `[dependencies]` table (`std` only, including `std::thread::scope`). `crates/merton-cli/Cargo.toml` depends exclusively on `merton-core`—no `serde`, `clap`, `ndarray`, `rayon`, or `rand`.
 - **Reproducibility without dependency rot:** Every special function (`erf`, `erfc`, `erfcx`, $\log \Phi$, $\Phi^{-1}$), linear solver, compensated accumulator (Kahan–Babuška–Neumaier, Welford), and CSV/JSON helper lives in auditable IEEE-754 `f64` Rust source.
 - **Memory and panic safety:** Both crates enforce `#![forbid(unsafe_code)]` and `#![deny(clippy::unwrap_used, clippy::expect_used)]`. All fallible routines return `Result<T, MertonError>`.
-- **Deterministic multi-core throughput:** `std::thread::scope` partitions firms across worker threads and reduces thread-local compensated accumulators in deterministic index order, producing bit-identical aggregates across host architectures and thread counts at **14.3M–21.8M firm-months/sec** warm compute.
+- **Deterministic multi-core throughput:** `std::thread::scope` partitions firms across worker threads and reduces thread-local compensated accumulators in deterministic index order, producing bit-identical aggregates across 4 hosts (`m4`, `mm4`, `m5`, `ms5`) and thread counts (10T–18T) at **9.0M–19.7M firm-months/sec** warm compute.
 
 ---
 
 ## Live Measured Benchmarks
 
-All primary numbers below are taken verbatim from [`benchmarks/results.json`](benchmarks/results.json) (`measured_at_utc = 2026-12-29T05:30:00Z`). The scale workload (`benchmarks/data/scale.csv`) is **5,000 firms × 120 months = 600,000 firm-months**, generated deterministically (see [`docs/DATA_PROVENANCE.md`](docs/DATA_PROVENANCE.md)). Every engine solved the exact same `merton_2x2` system to identical tolerances (`tol = 1e-13`, `max_iter = 64`), reported as the median of 3 runs.
+All primary numbers below are taken verbatim from [`benchmarks/results.json`](benchmarks/results.json) (`measured_at_utc = 2026-12-29T10:48:45Z`, `primary_host = b2`). The scale workload (`benchmarks/data/scale.csv`) is **5,000 firms × 120 months = 600,000 firm-months**, generated deterministically (see [`docs/DATA_PROVENANCE.md`](docs/DATA_PROVENANCE.md)). Every engine solved the exact same `merton_2x2` system to identical tolerances (`tol = 1e-13`, `max_iter = 64`), reported as the median of 3 runs.
 
 ### Table 1: Scale Benchmark (`scale.csv`, 600,000 firm-months) — from [`benchmarks/results.json`](benchmarks/results.json)
 
-| Engine Key (`results.json`) | Host & Runtime | Threads | Warm Compute (ms) | Warm Throughput (rows/s) | CSV I/O (ms) | Median E2E (ms) | Cold E2E (ms) | Same-Host Speedup |
+| Engine Key (`results.json`) | Host & Runtime | Threads | Warm Compute (ms) | Warm Throughput (rows/s) | CSV I/O (ms) | Median E2E (ms) | Cold E2E (ms) | Same-Host Speedup / Notes |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `rust_ms5` | `ms5` (Apple Silicon) | 18 | **27.52** (min 23.45) | **21,800,214** | 94.43 | **127.13** | 127.13 | — |
-| `rust_m5` | `m5` (Apple M5) | 10 | **39.28** (min 38.05) | **15,276,667** | 96.00 | **138.60** | 146.56 | **13.49×** warm / **3.95×** e2e vs. `r_m5` |
-| `rust_m4` | `m4` (Apple M4) | 10 | **41.82** (min 41.70) | **14,348,432** | 100.19 | **143.65** | 143.65 | **5.31×** warm / **1.95×** e2e vs. `python_m4` |
-| `python_m4` | `m4` (Apple M4, NumPy 2.6.0 / Pandas 3.1.2 / SciPy) | vectorized | 222.20 | 2,700,269 | 52.28 | 280.02 | 291.82 | 1.00× (`m4` baseline) |
-| `r_m5` | `m5` (Apple M5, R 4.6.2) | vectorized | 530.00 | 1,132,075 | 18.00 | 548.00 | 693.00 | 1.00× (`m5` baseline) |
-| `python_b2` | `b2` (AMD Ryzen 7 6800H, NumPy 2.6.0 / Pandas 3.1.2 / SciPy) | vectorized | 540.64 | 1,109,806 | 104.73 | 723.49 | 723.49 | `575.98 MB` peak RSS |
+| `rust_ms5` | `ms5` (Apple Silicon) | 18 | **30.39** (min 27.65) | **19,745,123** | 87.42 | **111.79** | 111.06 | 5,367,120 rows/s e2e |
+| `rust_m5` | `m5` (Apple M5) | 10 | **47.36** (min 47.33) | **12,669,064** | 99.90 | **146.85** | 146.63 | **12.39×** warm / **4.13×** e2e vs. `r_m5` |
+| `rust_mm4` | `mm4` (Mac Mini M4) | 10 | **53.64** (min 53.26) | **11,184,892** | 123.97 | **189.43** | 202.46 | **28.32×** warm / **12.15×** e2e vs. `stata_mm4` |
+| `rust_m4` | `m4` (Apple M4) | 10 | **66.31** (min 61.35) | **9,047,846** | 123.32 | **205.24** | 236.61 | **3.79×** warm / **1.75×** e2e vs. `python_m4` |
+| `python_m4` | `m4` (Apple M4, NumPy 2.6.0 / Pandas 3.1.2 / SciPy) | vectorized | 251.34 | 2,387,202 | 58.88 | 359.43 | 395.26 | 1.00× (`m4` baseline) |
+| `python_b2` | `b2` (AMD Ryzen 7 6800H, NumPy 2.6.0 / Pandas 3.1.2 / SciPy) | vectorized | 540.81 | 1,109,439 | 110.19 | 696.45 | 846.13 | `576.40 MB` peak RSS |
+| `r_m5` | `m5` (Apple M5, R 4.6.2) | vectorized | 587.00 | 1,022,147 | 20.00 | 606.00 | 793.00 | 1.00× (`m5` baseline) |
+| `stata_mm4` | `mm4` (Mac Mini M4, StataNow 19.5 SE) | vectorized Mata | 1,519.00 | 394,997 | 874.00 | 2,302.00 | 2,393.00 | 1.00× (`mm4` baseline) |
 
-- **Rust convergence telemetry (`rust_ms5`, `rust_m5`, `rust_m4`):** `mean_iterations = 2.815895`, `max_newton_residual = 9.998026667570441e-14` (`9.999072419950196e-14` for `python_m4`, `python_b2`, and `r_m5`).
-- **Missing / `null` slots in `benchmarks/results.json`:** `rust_b2`, `rust_parity`, `stata_mm4` (`diagnostics.stata_rc = -1`), and `rust_mm4` are `null` in `benchmarks/results.json` because those fleet aggregator slots did not record results during that run. No values are extrapolated or filled in for them in Table 1.
+- **Convergence telemetry (`benchmarks/results.json`):** Rust (`rust_ms5`, `rust_m5`, `rust_mm4`, `rust_m4`) `mean_iterations = 2.815895`, `max_newton_residual = 9.998026667570441e-14`; Python (`python_m4`, `python_b2`), R (`r_m5`), and StataNow (`stata_mm4`) `max_newton_residual = 9.999072419950196e-14`.
+- **Missing / `null` slots in `benchmarks/results.json`:** `rust_b2` and `rust_parity` are `null` in `benchmarks/results.json` because those fleet aggregator slots were not populated during that run. No values are invented or extrapolated for them in Tables 1–2.
 
 ### Table 2: Multi-Model `parity.csv` (1,000 firm-months + 450 KMV rolling windows) & Real SEC EDGAR Timings — from [`benchmarks/results.json`](benchmarks/results.json)
 
-| Engine Key (`results.json`) | `parity.csv` E2E (ms) | `parity.csv` Compute (ms) | `edgar_real` (17 cohorts, ms) | Peak RSS (MB) |
-|---|---:|---:|---:|---:|
-| `python_m4` | 1,025.89 | 1,025.09 | 2.51 | see note below |
-| `python_b2` | 2,376.69 | 2,374.86 | 6.58 | 131.73 |
-| `r_m5` | 2,767.00 | — | — | — |
+| Engine Key (`results.json`) | `parity.csv` E2E (ms) | `parity.csv` Compute (ms) | `parity.csv` I/O (ms) | `edgar_real` (17 cohorts, ms) | Peak RSS (MB) |
+|---|---:|---:|---:|---:|---:|
+| `stata_mm4` | 704.00 | 444.00 | 260.00 | 12.00 | — |
+| `python_m4` | 1,491.41 | 1,490.45 | 0.96 | 2.83 | see RSS note |
+| `python_b2` | 2,426.19 | 2,424.28 | 1.92 | 6.91 | 131.80 |
+| `r_m5` | 3,173.00 | — | — | — | — |
 
-### Companion Standalone Benchmark Artifacts
+*(Note: `rust_b2` and `rust_parity` are `null` in `benchmarks/results.json`.)*
 
-Two additional verified JSON artifacts sit alongside [`benchmarks/results.json`](benchmarks/results.json) from separate standalone runs (reported distinctly, not mixed into Table 1):
+### Companion Standalone Benchmark Artifact
 
-- **[`benchmarks/parity_summary.json`](benchmarks/parity_summary.json)** (`b2`, AMD Ryzen 7 6800H, 16 threads):
-  - Rust `scale.csv`: `50.23 ms` warm compute (**11,945,761 rows/s**), `242.50 ms` median e2e (`193.61 ms` I/O), `123.88 MB` peak RSS — **10.76×** warm compute / **2.98×** e2e speedup and **4.65×** lower peak RSS than `python_b2` (`575.98 MB`).
-  - Rust `parity.csv`: `9.15 ms` (vs. `python_b2` `2,376.69 ms`, **259.72×** speedup).
-- **[`benchmarks/stata_results.json`](benchmarks/stata_results.json)** (StataNow 19.5 SE, standalone run on `mm4`):
-  - `scale.csv`: `1,426 ms` warm compute (**420,757 rows/s**), `2,293 ms` median e2e (`888 ms` I/O, `2,337 ms` cold).
-  - `parity.csv`: `734 ms` (`305 ms` I/O, `429 ms` compute).
-  - `edgar_real` (17 cohorts): `5 ms`.
+One companion verified JSON artifact sits alongside [`benchmarks/results.json`](benchmarks/results.json) (reported distinctly, not mixed into Table 1):
+
+- **[`benchmarks/parity_summary.json`](benchmarks/parity_summary.json)** (`b2`, AMD Ryzen 7 6800H, 16 threads, matched to the identical `python_b2` run in `results.json`):
+  - Rust `scale.csv`: `60.68 ms` warm compute (**9,887,282 rows/s**), `260.08 ms` median e2e (`199.30 ms` I/O, `242.54 ms` cold e2e), `119.67 MB` peak RSS — **8.91×** warm compute / **2.68×** e2e speedup and **4.82×** lower peak RSS than `python_b2` (`576.40 MB`).
+  - Rust `parity.csv`: `3.89 ms` internal (`21.43 ms` wall process time) vs. `python_b2` `2,426.19 ms` (**623.22×** internal / **113.24×** wall speedup).
 
 ### Real Empirical Validation Snapshot (`corporate_debt_at_risk_real.csv`, SEC EDGAR FSDS FY 2009–2025)
 
 Evaluated directly from U.S. SEC EDGAR Financial Statement Data Sets via FinObservatory `corporate_debt_at_risk.parquet` (17 annual cohorts; full provenance in [`docs/DATA_PROVENANCE.md`](docs/DATA_PROVENANCE.md)). Across all 17 cohorts in [`benchmarks/results.json`](benchmarks/results.json): mean implied $\text{DD}_P = 0.9281$, mean implied $\text{EDF}_P = 26.20\%$, mean Merton spread $= 687.35\text{ bps}$, mean Leland $V_B^* = 32.08$, and mean Leland optimal leverage $L^* = 47.57\%$.
 
-Selected milestone cohorts from [`benchmarks/results.json`](benchmarks/results.json) (`engines.python_b2.edgar_real.annual_cohorts`, verified to $\le 6.49 \times 10^{-15}$ scaled diff against Rust):
+Selected milestone cohorts from [`benchmarks/results.json`](benchmarks/results.json) (`engines.python_b2.edgar_real.annual_cohorts`, matching `stata_mm4` to `2.501e-12` max abs / `6.493e-15` max scaled diff in `results.json`, and Rust in `parity_summary.json` to `2.728e-12` max abs / `6.493e-15` max scaled diff):
 
 | Fiscal Year | Covered Filers | Median ICR | Share ICR < 1 (%) | Implied $\text{DD}_P$ | Implied $\text{EDF}_P$ | Merton Spread (bps) | Black–Cox $P_{\text{hit},Q}$ | Leland $L^*$ | Leland $V_B^*$ |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -238,25 +239,28 @@ Target tolerance: **`<= 1e-10`** across latent asset value $V$, asset volatility
 
 | Comparison | Dataset & Scope | Max Abs Diff | Max Scaled Diff | Status |
 |---|---|---:|---:|---|
-| Rust (`m5`/`m4`/`ms5`) vs. Python (`b2`/`m4`) | `scale.csv` (600,000 rows, 13 aggregates) | `1.069e-11` (`mean_asset_value`) | `5.109e-14` (`median_dd_p`) | **PASS** |
-| Rust (`m5`/`m4`/`ms5`) vs. R 4.6.2 (`m5`) | `scale.csv` (600,000 rows, 13 aggregates) | `1.603e-11` (`debt_weighted_spread_bps`) | `5.730e-14` (`debt_weighted_spread_bps`) | **PASS** |
-| Python (`b2`/`m4`) vs. R 4.6.2 (`m5`) | `scale.csv` (600,000 rows, 13 aggregates) | `1.387e-11` (`debt_weighted_spread_bps`) | `4.958e-14` (`debt_weighted_spread_bps`) | **PASS** |
+| Rust (`m5`/`mm4`/`m4`/`ms5`) vs. Python (`b2`/`m4`) | `scale.csv` (600,000 rows, 13 aggregates) | `1.069e-11` (`mean_asset_value`) | `5.109e-14` (`median_dd_p`) | **PASS** |
+| Rust (`m5`/`mm4`/`m4`/`ms5`) vs. R 4.6.2 (`m5`) | `scale.csv` (600,000 rows, 13 aggregates) | `1.603e-11` (`debt_weighted_spread_bps`) | `5.730e-14` (`debt_weighted_spread_bps`) | **PASS** |
+| Rust (`mm4`) vs. StataNow 19.5 SE (`mm4`) | `scale.csv` (600,000 rows, 13 aggregates) | `1.592e-11` (`debt_weighted_spread_bps`) | `5.689e-14` (`debt_weighted_spread_bps`) | **PASS** |
+| Python (`b2`) vs. R 4.6.2 (`m5`) | `scale.csv` (600,000 rows, 13 aggregates) | `1.387e-11` (`debt_weighted_spread_bps`) | `4.958e-14` (`debt_weighted_spread_bps`) | **PASS** |
+| Python (`b2`) vs. StataNow 19.5 SE (`mm4`) | `scale.csv` (600,000 rows, 13 aggregates) | `1.376e-11` (`debt_weighted_spread_bps`) | `4.917e-14` (`debt_weighted_spread_bps`) | **PASS** |
+| R 4.6.2 (`m5`) vs. StataNow 19.5 SE (`mm4`) | `scale.csv` (600,000 rows, 13 aggregates) | `2.387e-12` (`mean_credit_spread_bps`) | `7.221e-15` (`mean_credit_spread_bps`) | **PASS** |
 | Python (`b2`) vs. R 4.6.2 (`m5`) | `parity.csv` (10-metric summary) | `1.478e-12` (`mean_asset_value`) | `1.066e-14` (`mean_dd_q`) | **PASS** |
-| Rust cross-host (`m5` 10T vs. `m4` 10T vs. `ms5` 18T) | `scale.csv` (all reported aggregates) | `0.000e+00` | `0.000e+00` | **PASS** |
+| Python (`b2`) vs. StataNow 19.5 SE (`mm4`) | `parity.csv` (10-metric summary) | `1.592e-12` (`mean_asset_value`) | `1.055e-14` (`mean_dd_q`) | **PASS** |
+| R 4.6.2 (`m5`) vs. StataNow 19.5 SE (`mm4`) | `parity.csv` (10-metric summary) | `1.137e-13` (`mean_asset_value`) | `1.489e-16` (`mean_asset_value`) | **PASS** |
+| Python (`b2`) vs. StataNow 19.5 SE (`mm4`) | `edgar_real` (17 cohorts × 6 metrics) | `2.501e-12` (`FY2013.merton_spread_bps`) | `6.493e-15` (`FY2025.merton_spread_bps`) | **PASS** |
+| Rust cross-host (`m5` 10T vs. `mm4` 10T vs. `m4` 10T vs. `ms5` 18T) | `scale.csv` (all reported aggregates) | `0.000e+00` | `0.000e+00` | **PASS** |
 
-### Companion Row-Level & StataNow Parity Cross-Checks
-
-From [`benchmarks/parity_summary.json`](benchmarks/parity_summary.json), [`benchmarks/stata_results.json`](benchmarks/stata_results.json), and [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md):
+### Companion Row-Level Parity Cross-Checks ([`benchmarks/parity_summary.json`](benchmarks/parity_summary.json), `b2`, 16T Rust vs. Python/SciPy)
 
 | Comparison | Rows × Fields | Max Abs Diff | Max Scaled Diff | Status |
 |---|---|---:|---:|---|
-| Rust vs. Python/SciPy (`parity.csv`, all 5 models) | 1,000 × 58 | `5.23e-11` | `3.31e-13` | **PASS** |
-| Rust vs. Python/SciPy (`parity.csv`, 12 core target fields) | 1,000 × 12 | `2.05e-11` | `3.31e-13` | **PASS** |
-| Rust vs. Python/SciPy (KMV 12-month rolling windows) | 450 × 11 | `4.16e-10` | `1.44e-12` | **PASS** |
-| Rust vs. Python/SciPy (real SEC EDGAR FY 2009–2025) | 17 × 8 | `2.73e-12` | `6.49e-15` | **PASS** |
-| StataNow 19.5 SE vs. Rust (`scale.csv` aggregates) | 600,000 × 13 | `1.592e-11` | `5.689e-14` | **PASS** |
+| Rust vs. Python/SciPy (`parity.csv`, all 5 models) | 1,000 × 58 | `5.230e-11` | `3.307e-13` | **PASS** |
+| Rust vs. Python/SciPy (`parity.csv`, 12 core target fields) | 1,000 × 12 | `2.046e-11` | `3.307e-13` | **PASS** |
+| Rust vs. Python/SciPy (KMV 12-month rolling windows) | 450 × 11 | `4.161e-10` | `1.437e-12` | **PASS** |
+| Rust vs. Python/SciPy (real SEC EDGAR FY 2009–2025) | 17 × 8 | `2.728e-12` | `6.493e-15` | **PASS** |
 
-*(Note: on dollar-scale asset values ~$768 in KMV rolling windows, `4.16e-10` absolute equals `1.44e-12` scaled relative difference, matching `abs_diff <= tol * max(1.0, |ref|)`.)*
+*(Note: on dollar-scale asset values ~$768 in KMV rolling windows, `4.161e-10` absolute equals `1.437e-12` scaled relative difference, matching `abs_diff <= tol * max(1.0, |ref|)`.)*
 
 ### Run Local CI & Parity Suite
 
@@ -276,10 +280,10 @@ The adversarial Reviewer 2 audit — including 11 defects and fairness gaps foun
 
 ## Honest Limitations & Engineering Notes
 
-- **Compute vs. CSV I/O bottleneck:** `merton-cli`'s zero-dependency, single-threaded CSV parser reads the 600,000-row `scale.csv` in `94.43–100.19 ms` (`69–74%` of end-to-end runtime). R's multi-threaded C `data.table::fread` reads the same file in `18.00 ms`, and Pandas' C parser reads it in `52.28 ms` on `m4`. Consequently, Rust's largest advantage is pure computation (**5.31×–13.49×** on vectorized Merton 2×2; **259.72×** on heterogeneous multi-model `parity.csv` where interpreted loops dominate), whereas end-to-end speedup on CSV-heavy batch jobs is bounded by I/O (**1.95×–3.95×**). Callers embedding `merton-core` over in-memory slices capture the full **14.3M–21.8M rows/sec** compute throughput.
-- **Single-core vs. multi-core scaling:** On `scale.csv`, warm compute scales cleanly across cores (`41.82 ms` at 10T on `m4` → `39.28 ms` at 10T on `m5` → `27.52 ms` at 18T on `ms5`). For small panels (< 1,000 rows), `std::thread::scope` spawn overhead can exceed compute time; pass `--threads 1` when latency on tiny inputs matters.
+- **Compute vs. CSV I/O bottleneck:** `merton-cli`'s zero-dependency, single-threaded CSV parser reads the 600,000-row `scale.csv` in `87.42–123.97 ms` (`60%–78%` of end-to-end runtime). By comparison, R's multi-threaded C `data.table::fread` reads the same file in `20.00 ms`, Pandas' C parser reads it in `58.88 ms` on `m4` (`110.19 ms` on `b2`), and StataNow's `import delimited` reads it in `874.00 ms` on `mm4`. Consequently, Rust's largest advantage is pure computation (**3.79×** vs. Python on `m4`, **12.39×** vs. R on `m5`, **28.32×** vs. StataNow on `mm4`; **623.22×** internal / **113.24×** wall on heterogeneous multi-model `parity.csv` on `b2`), whereas end-to-end speedup on CSV-heavy batch jobs is bounded by I/O (**1.75×** vs. Python on `m4`, **4.13×** vs. R on `m5`, **12.15×** vs. StataNow on `mm4`). Callers embedding `merton-core` over in-memory slices capture the full **9.0M–19.7M rows/sec** compute throughput.
+- **Single-core vs. multi-core scaling:** On `scale.csv`, warm compute scales cleanly across hosts and cores (`66.31 ms` at 10T on `m4` → `53.64 ms` at 10T on `mm4` → `47.36 ms` at 10T on `m5` → `30.39 ms` at 18T on `ms5`). For small panels (< 1,000 rows), `std::thread::scope` spawn overhead can exceed compute time; pass `--threads 1` when latency on tiny inputs matters.
 - **Model assumptions & domain guards:** All models assume constant-volatility GBM asset dynamics (no stochastic volatility or Poisson jumps). Leland (1994) perpetual valuation requires $r > 0$ (cash flows diverge for $r \le 0$); Black–Cox rebate requires $\nu_Q^2 + 2(r - \gamma)\sigma_A^2 \ge 0$; KMV windows require $M \ge 3$ and positive equity return variance. Invalid domains return typed `Err(MertonError)` rather than panicking or producing silent `NaN`s.
-- **RSS reporting quirk in `results.json`:** Python's `resource.getrusage(RUSAGE_SELF).ru_maxrss` reports bytes on macOS and kilobytes on Linux. Consequently, Linux `python_b2.peak_rss_mb` (`575.98 MB` scale, `131.73 MB` parity) is true megabytes, while macOS `python_m4.peak_rss_mb` in the raw JSON reflects the unscaled macOS unit (`1024×` larger) and is intentionally omitted from Table 2.
+- **RSS reporting quirk in `results.json`:** Python's `resource.getrusage(RUSAGE_SELF).ru_maxrss` reports bytes on macOS and kilobytes on Linux. Consequently, Linux `python_b2.peak_rss_mb` (`576.40 MB` scale, `131.80 MB` parity) is true megabytes, while macOS `python_m4.peak_rss_mb` (`737680.0` scale, `131824.0` parity) reflects the unscaled macOS unit (`1024×` larger) and is intentionally omitted from Table 2.
 
 ---
 
@@ -301,9 +305,8 @@ merton-rs/
 │   ├── bench_r.R               # R 4.6.2 vectorized benchmark
 │   ├── bench_stata.do          # StataNow 19.5 SE Mata benchmark
 │   ├── compare_parity.py       # Cross-language parity verifier (<= 1e-10)
-│   ├── results.json            # Live fleet benchmark results
-│   ├── parity_summary.json     # Companion Rust vs. Python row-level parity report
-│   └── stata_results.json      # Companion standalone StataNow 19.5 SE report
+│   ├── results.json            # Live fleet benchmark results (8 engines)
+│   └── parity_summary.json     # Companion Rust vs. Python row-level parity report
 ├── docs/
 │   ├── MATH_SPEC.md            # Complete derivations, theorems, and overflow-free identities
 │   ├── AUDIT_REPORT.md         # Adversarial Reviewer 2 audit & 11 resolved findings
